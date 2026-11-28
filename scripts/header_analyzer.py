@@ -33,6 +33,7 @@ def extract_domain(email_address):
     """Trích xuất domain từ địa chỉ email."""
     if not email_address:
         return None
+    email_address = str(email_address)
     # Parse email address (xử lý format "Name <email@domain.com>")
     _, addr = parseaddr(email_address)
     target = addr if addr else email_address
@@ -464,21 +465,27 @@ def calculate_risk_score(authentication, anomalies, domain_info):
 def analyze_header(file_path):
     """Phân tích toàn diện header của file .eml."""
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            msg = email.message_from_file(f)
-    except Exception as e:
-        return {'error': f'Không đọc được file: {str(e)}'}
+        with open(file_path, 'rb') as f:
+            msg = email.message_from_binary_file(f)
+    except Exception:
+        try:
+            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                msg = email.message_from_file(f)
+        except Exception as e:
+            return {'error': f'Không đọc được file: {str(e)}'}
 
     # === 1. Bóc tách Header ===
-    from_addr = msg.get('From', 'Unknown')
-    return_path = msg.get('Return-Path', 'Not Found')
-    reply_to = msg.get('Reply-To', '')
-    x_mailer = msg.get('X-Mailer', msg.get('User-Agent', 'Not Found'))
-    message_id = msg.get('Message-ID', 'Not Found')
-    date = msg.get('Date', 'Not Found')
+    from_addr = str(msg.get('From', 'Unknown'))
+    to_addr = str(msg.get('To', 'Unknown'))
+    return_path = str(msg.get('Return-Path', 'Not Found'))
+    reply_to = str(msg.get('Reply-To', ''))
+    x_mailer = str(msg.get('X-Mailer', msg.get('User-Agent', 'Not Found')))
+    message_id = str(msg.get('Message-ID', 'Not Found'))
+    date = str(msg.get('Date', 'Not Found'))
 
     headers = {
         'from': from_addr,
+        'to': to_addr,
         'return_path': return_path,
         'reply_to': reply_to,
         'x_mailer': x_mailer,

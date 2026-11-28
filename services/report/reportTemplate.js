@@ -72,7 +72,6 @@ function renderReportHtml(data) {
             </div>
             <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Thời gian thực thi: ${new Date(act.executedAt || data.generatedAt).toLocaleString('vi-VN')}</div>
             <div style="font-size: 12px; color: #333;">${summary}</div>
-            ${logContent ? `<pre style="background: #2d3436; color: #00cec9; padding: 8px 12px; border-radius: 4px; font-size: 11px; margin-top: 6px; overflow-x: auto; white-space: pre-wrap; font-family: 'Consolas', monospace; line-height: 1.4;">${escapeHtml(logContent)}</pre>` : ''}
         </div>
         `;
     }).join('') : '<p style="color: #888; font-style: italic;">Chưa có lệnh phản ứng tự động nào được kích hoạt.</p>';
@@ -295,10 +294,23 @@ function renderReportHtml(data) {
                 </ul>
             </div>
 
-            <!-- Targeted SOC Remediation -->
-            <div style="background: #fff8e1; border-left: 3px solid #ffa502; border-radius: 4px; padding: 10px 14px; font-size: 12px; color: #b7791f; line-height: 1.5;">
-                <strong>⚡ Hướng dẫn Ứng phó Khẩn cấp (SOC Playbook Action):</strong> ${data.threatClassification.remediation}
+            ${data.threatClassification.secondaryTactics && data.threatClassification.secondaryTactics.length > 0 ? `
+            <!-- Multi-label Secondary Tactics -->
+            <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #ced6e0;">
+                <div style="font-size: 11px; text-transform: uppercase; color: #7f8fa6; font-weight: bold; margin-bottom: 8px;">
+                    🛡️ Các kỹ thuật tấn công phối hợp phát hiện thêm (Multi-label Tactics Detected):
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                    ${data.threatClassification.secondaryTactics.map(sec => `
+                        <span style="background: #f1f2f6; border: 1px solid #ced6e0; border-radius: 4px; padding: 4px 10px; font-size: 12px; color: #2f3542; display: inline-flex; align-items: center; gap: 6px;">
+                            <span>${sec.icon}</span> <strong>${escapeHtml(sec.nameVi)}</strong>
+                            <span style="color: #0984e3; font-family: monospace; font-size: 11px;">(${sec.mitre.id})</span>
+                            <span style="background: #dfe6e9; padding: 1px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; color: #636e72;">Độ tin cậy: ${sec.confidence}%</span>
+                        </span>
+                    `).join('')}
+                </div>
             </div>
+            ` : ''}
         </div>
 
         <!-- Section: SOAR Rule Engine Evaluation -->

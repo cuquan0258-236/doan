@@ -504,3 +504,16 @@ body {
 .no-analysis p {
     margin-bottom: 16px;
 }
+
+/* Details / Summary Collapsible */
+details summary::-webkit-details-marker {
+    display: none;
+}
+details summary {
+    list-style: none;
+    transition: background 0.2s ease;
+}
+details summary:hover {
+    background: #162033 !important;
+}
+

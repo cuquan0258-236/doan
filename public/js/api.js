@@ -10,7 +10,7 @@ const API = window.location.origin + '/api';
  */
 async function loadEmails() {
     try {
-        const res = await fetch(`${API}/inbox?limit=50`);
+        const res = await fetch(`${API}/inbox?limit=200`);
         const data = await res.json();
         emails = data.data.emails;
         renderList();

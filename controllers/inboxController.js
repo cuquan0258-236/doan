@@ -65,6 +65,14 @@ exports.getEmailDetail = async (req, res) => {
             return res.status(404).json({ error: 'Không tìm thấy email record' });
         }
 
+        // Đánh giá động qua Rule Engine để đảm bảo trạng thái luôn mới nhất
+        const ruleEval = ruleEngineService.evaluateEmail(record);
+        if (ruleEval.verdict !== 'UNANALYZED') {
+            record.ruleEvaluation = ruleEval;
+            record.riskScore = ruleEval.totalScore;
+            record.riskLevel = ruleEval.verdict;
+        }
+
         return res.status(200).json({
             status: 'success',
             data: record

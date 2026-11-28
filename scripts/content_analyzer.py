@@ -28,7 +28,7 @@ if sys.stdout.encoding != 'utf-8':
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 try:
     from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
+    load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'), override=True)
 except ImportError:
     pass
 
@@ -91,24 +91,38 @@ def extract_and_clean_body(msg):
     raw_html = "\n".join(html_parts).strip()
 
     cleaned_text = ""
+    html_anomalies = []
+
     if raw_text:
         cleaned_text = raw_text
-    elif raw_html:
-        if HAS_BS4:
-            soup = BeautifulSoup(raw_html, 'html.parser')
-            # Xóa các thẻ style, script không cần thiết
-            for tag in soup(['script', 'style', 'head', 'title', 'meta', 'link']):
-                tag.decompose()
-            cleaned_text = soup.get_text(separator=' ', strip=True)
-        else:
-            # Fallback regex nếu chưa có BeautifulSoup
-            cleaned_text = re.sub(r'<[^>]+>', ' ', raw_html)
+    
+    if raw_html:
+        # Nhóm 4: Bóc tách mã độc & kỹ thuật ẩn giấu trong HTML trước khi làm sạch
+        if 'display:none' in raw_html.lower() or 'visibility:hidden' in raw_html.lower() or 'font-size:0' in raw_html.lower() or 'color:#ffffff' in raw_html.lower():
+            html_anomalies.append('Phát hiện văn bản ngụy trang ẩn (CSS Hidden Text / Zero-Font / White-on-White)')
+        
+        if '<script' in raw_html.lower():
+            html_anomalies.append('Phát hiện mã kịch bản JavaScript nhúng trực tiếp trong HTML email')
+
+        if re.search(r'<img[^>]+(?:width=["\']?[01]px?["\']?|height=["\']?[01]px?["\']?)', raw_html, re.I):
+            html_anomalies.append('Phát hiện Web Beacon / Tracking Pixel 1x1 theo dõi người dùng')
+
+        if not cleaned_text:
+            if HAS_BS4:
+                soup = BeautifulSoup(raw_html, 'html.parser')
+                # Xóa các thẻ style, script không cần thiết
+                for tag in soup(['script', 'style', 'head', 'title', 'meta', 'link']):
+                    tag.decompose()
+                cleaned_text = soup.get_text(separator=' ', strip=True)
+            else:
+                # Fallback regex nếu chưa có BeautifulSoup
+                cleaned_text = re.sub(r'<[^>]+>', ' ', raw_html)
 
     # Chuẩn hóa khoảng trắng dư thừa
     cleaned_text = re.sub(r'[ \t]+', ' ', cleaned_text)
     cleaned_text = re.sub(r'\n\s*\n', '\n', cleaned_text).strip()
 
-    return cleaned_text, raw_html
+    return cleaned_text, raw_html, html_anomalies
 
 
 def scan_social_engineering_keywords(text):
@@ -128,7 +142,7 @@ def scan_social_engineering_keywords(text):
         ],
         'Financial (Tài chính/Phần thưởng)': [
             r'thanh toán', r'payment', r'hóa đơn', r'invoice', r'hoàn tiền', r'refund',
-            r'trúng thưởng', r'bonus', r'số dư', r'giao dịch đáng ngờ'
+            r'trúng thưởng', r'bonus', r'số dư', r'giao dịch đáng ngờ', r'subscription', r'charged'
         ]
     }
 
@@ -145,6 +159,103 @@ def scan_social_engineering_keywords(text):
             detected_keywords[category] = list(set(found))
 
     return detected_keywords
+
+
+# ==============================================================
+# BỘ BÓC TÁCH SỐ ĐIỆN THOẠI & PHÁT HIỆN CALLBACK PHISHING (TOAD)
+# ==============================================================
+
+def extract_phone_numbers(text):
+    """
+    Bóc tách các số điện thoại từ thân email (VoIP, Toll-free 1-800, VN hotline, số di động quốc tế).
+    Phục vụ phát hiện tấn công Callback Phishing / Vishing (TOAD).
+    """
+    phone_patterns = [
+        # Toll-free US/Canada (1-800, 888, 877, 866, 855, 844, 833)
+        r'\b(?:\+?1[-.\s]?)?\(?8(?:00|33|44|55|66|77|88)\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4}\b',
+        # US/Intl standard formatted: +1 (xxx) xxx-xxxx or xxx-xxx-xxxx
+        r'\b(?:\+?1[-.\s]?)?\(?[2-9][0-9]{2}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4}\b',
+        # Hotline Việt Nam 1900 / 1800
+        r'\b(?:1900|1800)[-.\s]?[0-9]{4,6}\b',
+        # Số điện thoại VN (di động 10 số hoặc cố định)
+        r'\b(?:\+84|0)(?:2[0-9]{1,2}|3[0-9]|5[0-9]|7[0-9]|8[0-9]|9[0-9])[0-9]{7}\b',
+        # Số quốc tế tổng quát có dấu +
+        r'\b\+[1-9][0-9]{0,2}[-.\s]?(?:\([0-9]{1,4}\)[-.\s]?)?[0-9]{3,4}[-.\s]?[0-9]{3,4}\b'
+    ]
+
+    found_phones = set()
+    for pat in phone_patterns:
+        matches = re.findall(pat, text)
+        for m in matches:
+            clean_m = re.sub(r'[^\d+]', '', m)
+            # Loại bỏ chuỗi quá ngắn (< 8 số) hoặc quá dài (> 15 số)
+            digits_only = re.sub(r'\D', '', clean_m)
+            if 8 <= len(digits_only) <= 15:
+                # Tránh nhầm với năm hoặc mã số thuế/zipcode
+                found_phones.add(m.strip())
+
+    return list(found_phones)
+
+
+def detect_callback_phishing(text, phones, urls_count=0):
+    """
+    Phát hiện hình thái tấn công TOAD (Telephone-Oriented Attack Delivery) / Callback Phishing:
+    - Email mạo danh hóa đơn / gia hạn dịch vụ (Geek Squad, Norton, McAfee, PayPal, Office 365, Crypto)
+    - Kêu gọi nạn nhân gọi điện thoại trực tiếp vào Hotline giả mạo để hủy/khiếu nại
+    - Thường KHÔNG chứa URL độc hại hoặc file thực thi nhằm vượt qua bộ lọc truyền thống.
+    """
+    if not phones:
+        return {
+            'is_toad_suspected': False,
+            'phones': [],
+            'confidence': 'NONE',
+            'reasons': []
+        }
+
+    lower_text = text.lower()
+    financial_keywords = [
+        'invoice', 'subscription', 'renewal', 'billed', 'charge', 'charged',
+        'geeksquad', 'geek squad', 'norton', 'mcafee', 'paypal', 'receipt',
+        'order confirmation', 'bitcoin', 'crypto', 'coinbase', 'membership',
+        'hóa đơn', 'gia hạn', 'thanh toán', 'trừ tiền', 'hoàn tiền', 'khiếu nại',
+        'đơn hàng', 'cước phí', 'dịch vụ tự động'
+    ]
+
+    call_action_keywords = [
+        'call us', 'call now', 'toll free', 'toll-free', 'helpline', 'help desk',
+        'customer support', 'customer care', 'cancel your', 'dispute', 'refund department',
+        'fraud department', 'contact our', 'reach us at', 'billing support',
+        'liên hệ ngay', 'gọi ngay', 'tổng đài', 'hủy đơn', 'khiếu nại', 'đường dây nóng',
+        'bộ phận hỗ trợ', 'phòng chăm sóc khách hàng'
+    ]
+
+    matched_financial = [k for k in financial_keywords if k in lower_text]
+    matched_call_action = [k for k in call_action_keywords if k in lower_text]
+
+    reasons = []
+    is_toad = False
+    confidence = 'LOW'
+
+    if matched_financial and matched_call_action:
+        is_toad = True
+        confidence = 'HIGH' if urls_count == 0 else 'MEDIUM'
+        reasons.append(f"Mạo danh thông báo tài chính/hóa đơn ({', '.join(matched_financial[:3])}) kết hợp số điện thoại hỗ trợ")
+        reasons.append(f"Thúc ép gọi điện thoại khiếu nại/hủy đơn ({', '.join(matched_call_action[:3])})")
+        if urls_count == 0:
+            reasons.append("Email hoàn toàn không chứa URL độc hại (Đặc trưng cốt lõi của TOAD/Callback Phishing để qua mặt Gateway)")
+    elif matched_call_action and len(phones) > 0:
+        is_toad = True
+        confidence = 'LOW'
+        reasons.append("Chứa số điện thoại và lời kêu gọi liên hệ trực tiếp")
+
+    return {
+        'is_toad_suspected': is_toad,
+        'confidence': confidence,
+        'phones': phones,
+        'matched_financial_keywords': matched_financial[:5],
+        'matched_call_actions': matched_call_action[:5],
+        'reasons': reasons
+    }
 
 
 def analyze_with_ollama(subject, sender, body_text):
@@ -193,7 +304,7 @@ NỘI DUNG EMAIL:
     }
 
     try:
-        response = requests.post(endpoint, json=payload, timeout=60)
+        response = requests.post(endpoint, json=payload, timeout=120)
         if response.status_code != 200:
             return {
                 "error": f"Lỗi gọi Ollama: HTTP {response.status_code}",
@@ -246,11 +357,11 @@ def analyze_email_content(file_path):
     except Exception as e:
         return {"error": f"Không thể đọc file .eml: {str(e)}"}
 
-    subject = msg.get('Subject', 'No Subject')
-    sender = msg.get('From', 'Unknown')
+    subject = str(msg.get('Subject', 'No Subject'))
+    sender = str(msg.get('From', 'Unknown'))
 
-    # 1. Trích xuất và làm sạch nội dung văn bản
-    cleaned_body, raw_html = extract_and_clean_body(msg)
+    # 1. Trích xuất và làm sạch nội dung văn bản & bóc tách bất thường HTML
+    cleaned_body, raw_html, html_anomalies = extract_and_clean_body(msg)
 
     # 2. Cào danh sách link/URL có trong email
     url_pattern = re.compile(r'http[s]?://[^\s<>"]+|www\.[^\s<>"]+')
@@ -259,7 +370,12 @@ def analyze_email_content(file_path):
     # 3. Quét từ khóa thao túng tâm lý
     keywords_detected = scan_social_engineering_keywords(f"{subject} {cleaned_body}")
 
-    # 4. Gửi AI (Ollama Local) phân tích chuyên sâu
+    # 4. Bóc tách số điện thoại & Phát hiện Callback Phishing / TOAD
+    full_text = f"{subject}\n{cleaned_body}"
+    extracted_phones = extract_phone_numbers(full_text)
+    toad_analysis = detect_callback_phishing(full_text, extracted_phones, urls_count=len(urls))
+
+    # 5. Gửi AI (Ollama Local) phân tích chuyên sâu
     ai_result = analyze_with_ollama(subject, sender, cleaned_body)
 
     # Tổng hợp kết quả
@@ -269,10 +385,14 @@ def analyze_email_content(file_path):
             "subject": subject,
             "sender": sender,
             "body_length_chars": len(cleaned_body),
-            "urls_count": len(urls)
+            "urls_count": len(urls),
+            "phones_count": len(extracted_phones)
         },
         "clean_body": cleaned_body[:1000] + ("..." if len(cleaned_body) > 1000 else ""),
         "extracted_urls": urls,
+        "extracted_phones": extracted_phones,
+        "phone_analysis": toad_analysis,
+        "html_anomalies": html_anomalies,
         "keywords_detected": keywords_detected,
         "ai_analysis": ai_result,
         "analyzed_at": datetime.now().isoformat()

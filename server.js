@@ -29,27 +29,29 @@ async function startServer() {
     // Kết nối MongoDB
     await connectDB();
 
-    // Lập lịch Worker thu thập email tự động
-    // Chạy mỗi POLL_INTERVAL giây (chuyển sang cron expression phút)
+    // Lập lịch Worker thu thập email tự động (chỉ chạy khi được bật trong .env)
     const cronMinutes = Math.max(1, Math.ceil(POLL_INTERVAL / 60));
     const cronExpression = `*/${cronMinutes} * * * *`;
 
-    cron.schedule(cronExpression, async () => {
-        console.log(`[SOAR Cron] Bắt đầu quét hòm thư (mỗi ${cronMinutes} phút)...`);
-        try {
-            const result = await runCollector('imap');
-            const count = (result.collected || []).length;
-            if (count > 0) {
-                console.log(`[SOAR Cron] Thu thập được ${count} email mới`);
-            } else {
-                console.log('[SOAR Cron] Không có email mới');
+    if (process.env.ENABLE_IMAP_CRON === 'true') {
+        cron.schedule(cronExpression, async () => {
+            console.log(`[SOAR Cron] Bắt đầu quét hòm thư (mỗi ${cronMinutes} phút)...`);
+            try {
+                const result = await runCollector('imap');
+                const count = (result.collected || []).length;
+                if (count > 0) {
+                    console.log(`[SOAR Cron] Thu thập được ${count} email mới`);
+                } else {
+                    console.log('[SOAR Cron] Không có email mới');
+                }
+            } catch (error) {
+                console.error(`[SOAR Cron] Lỗi: ${error.error || error.message}`);
             }
-        } catch (error) {
-            console.error(`[SOAR Cron] Lỗi: ${error.error || error.message}`);
-        }
-    });
-
-    console.log(`[SOAR Cron] Đã lập lịch quét hòm thư: ${cronExpression}`);
+        });
+        console.log(`[SOAR Cron] Đã lập lịch quét hòm thư: ${cronExpression}`);
+    } else {
+        console.log(`[SOAR Cron] Tự động quét hòm thư đang tạm tắt để bảo toàn 64 email mẫu (Đặt ENABLE_IMAP_CRON=true trong .env nếu muốn kích hoạt)`);
+    }
 
     app.listen(PORT, () => {
         console.log(`[SOAR] Hệ thống đang chạy tại http://localhost:${PORT}`);

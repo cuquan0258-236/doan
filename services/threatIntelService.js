@@ -549,15 +549,39 @@ async function enrichAllIOCsFromEmail(emailRecord) {
     if (senderDomain) addIOC(senderDomain, 'domain');
 
     // C. Lấy URLs từ URL Analysis & Content Analysis
-    const IGNORABLE_HOSTS = ['w3.org', 'schemas.microsoft.com', 'schemas.openxmlformats.org', 'xml.org', 'schema.org'];
+    const IGNORABLE_HOSTS = [
+        'w3.org', 'schemas.microsoft.com', 'schemas.openxmlformats.org', 'xml.org', 'schema.org',
+        'fonts.googleapis.com', 'fonts.gstatic.com'
+    ];
+
+    // CÁCH 1: Tập hợp các URL đã được quét qua VirusTotal ở Bước 4 (fallback_scan có virustotal)
+    function cleanUrl(u) {
+        return (u || '').replace(/&amp;/g, '&').replace(/[)>.,;]+$/, '').trim().toLowerCase();
+    }
+
+    const scannedWithVTInStep4 = new Set();
+    (emailRecord.urlAnalysis?.urls || []).forEach(u => {
+        if (u.fallback_scan?.virustotal && u.fallback_scan.virustotal.status === 'success') {
+            scannedWithVTInStep4.add(cleanUrl(u.url));
+        }
+    });
+
+    let skippedStep4Count = 0;
     const urlsFromScanner = (emailRecord.urlAnalysis?.urls || []).map(u => u.url);
     const urlsFromContent = emailRecord.contentAnalysis?.extracted_urls || [];
     const allUrls = [...new Set([...urlsFromScanner, ...urlsFromContent])];
     allUrls.forEach(u => {
+        const cleaned = cleanUrl(u);
+        // NẾU ĐÃ QUÉT VIRUSTOTAL Ở BƯỚC 4 RỒI -> BỎ QUA Ở BƯỚC 6 ĐỂ TRÁNH TRÙNG LẶP VÀ TIẾT KIỆM QUOTA
+        if (scannedWithVTInStep4.has(cleaned)) {
+            skippedStep4Count++;
+            return;
+        }
+
         try {
             const parsed = new URL(u);
             const host = (parsed.hostname || '').toLowerCase();
-            // Bỏ qua các đường link định dạng DOCTYPE / XML chuẩn của trang web
+            // Bỏ qua các đường link định dạng DOCTYPE / XML chuẩn và font CDN tĩnh
             if (IGNORABLE_HOSTS.some(h => host === h || host.endsWith('.' + h))) {
                 return;
             }
@@ -580,7 +604,10 @@ async function enrichAllIOCsFromEmail(emailRecord) {
     if (iocList.length === 0) {
         return {
             totalIOCs: 0,
-            summary: 'Không phát hiện IOC (IP, Hash, URL) nào trong email để tra cứu.',
+            skippedStep4Count,
+            summary: skippedStep4Count > 0
+                ? `Đã tự động bỏ qua ${skippedStep4Count} URL đã được quét VirusTotal ở Bước 4; không còn IOC mới nào cần tra cứu.`
+                : 'Không phát hiện IOC (IP, Hash, URL) nào trong email để tra cứu.',
             overallVerdict: 'NO_IOCS',
             iocs: [],
             cacheHitRate: '0%',
@@ -614,6 +641,7 @@ async function enrichAllIOCsFromEmail(emailRecord) {
 
     return {
         totalIOCs: enrichedResults.length,
+        skippedStep4Count,
         cachedCount,
         liveQueriedCount: liveCount,
         cacheHitRate: enrichedResults.length > 0 ? `${Math.round((cachedCount / enrichedResults.length) * 100)}%` : '0%',

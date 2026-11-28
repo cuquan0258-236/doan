@@ -29,11 +29,29 @@ if sys.stdout.encoding != 'utf-8':
 # Thêm thư mục gốc dự án vào path để đọc .env
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+def _load_env_fallback():
+    env_file = os.path.join(os.path.dirname(__file__), '..', '.env')
+    if os.path.exists(env_file):
+        try:
+            with open(env_file, 'r', encoding='utf-8', errors='ignore') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        k, v = line.split('=', 1)
+                        k = k.strip()
+                        v = v.strip().strip('"').strip("'")
+                        if k and k not in os.environ:
+                            os.environ[k] = v
+        except Exception:
+            pass
+
 try:
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 except ImportError:
     pass
+
+_load_env_fallback()
 
 try:
     from pymongo import MongoClient
@@ -161,12 +179,18 @@ def collect_from_imap():
 
         # Tìm email chưa đọc
         status, message_ids = mail.search(None, 'UNSEEN')
-        if status != 'OK' or not message_ids[0]:
+        id_list = message_ids[0].split() if (status == 'OK' and message_ids[0]) else []
+
+        # Nếu không có email UNSEEN (do đã lỡ mở xem trên Gmail), lấy tối đa 5 email mới nhất từ ALL
+        if not id_list:
+            status_all, all_ids = mail.search(None, 'ALL')
+            if status_all == 'OK' and all_ids[0]:
+                id_list = all_ids[0].split()[-5:]
+
+        if not id_list:
             mail.logout()
             results["total_new"] = 0
             return results
-
-        id_list = message_ids[0].split()
         results["total_new"] = len(id_list)
 
         for msg_id in id_list:
@@ -183,8 +207,15 @@ def collect_from_imap():
                 # Trích xuất metadata
                 metadata = extract_metadata(msg)
 
-                # Lưu file .eml
-                file_path, filename = save_eml_file(raw_email, uploads_dir, metadata)
+                # Kiểm tra nếu file .eml của Message-ID này đã tồn tại trong uploads/ thì bỏ qua không ghi đè
+                msg_id_hash = hashlib.md5((metadata.get('messageId') or '').encode('utf-8')).hexdigest()[:8]
+                existing_files = [f for f in os.listdir(uploads_dir) if f.endswith(f"_{msg_id_hash}.eml")]
+                if existing_files:
+                    file_path = os.path.join(uploads_dir, existing_files[-1])
+                    filename = existing_files[-1]
+                else:
+                    # Lưu file .eml mới
+                    file_path, filename = save_eml_file(raw_email, uploads_dir, metadata)
 
                 # Băm SHA-256 ngay sau khi lưu
                 sha256_hash = compute_sha256(file_path)
@@ -199,7 +230,11 @@ def collect_from_imap():
                 results["collected"].append({
                     "messageId": metadata['messageId'],
                     "sender": metadata['sender'],
+                    "recipient": metadata['recipient'],
                     "subject": metadata['subject'],
+                    "receivedAt": metadata['receivedAt'],
+                    "authResults": metadata['authResults'],
+                    "emlFilePath": file_path,
                     "sha256": sha256_hash,
                     "filename": filename,
                     "fileSize": file_size,
@@ -228,11 +263,9 @@ def collect_from_local(file_path):
 
     try:
         # Đọc file
-        with open(file_path, 'r', encoding='utf-8') as f:
-            msg = email.message_from_file(f)
-
         with open(file_path, 'rb') as f:
             raw_bytes = f.read()
+            msg = email.message_from_bytes(raw_bytes)
 
         # Trích xuất metadata
         metadata = extract_metadata(msg)

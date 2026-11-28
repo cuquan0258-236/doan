@@ -5,8 +5,8 @@ import json
 
 def parse_eml(file_path):
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            msg = email.message_from_file(f)
+        with open(file_path, 'rb') as f:
+            msg = email.message_from_binary_file(f)
     except Exception as e:
         print(json.dumps({"error": str(e)}))
         return

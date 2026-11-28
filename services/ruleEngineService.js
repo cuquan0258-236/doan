@@ -11,7 +11,7 @@
 const hourlyActionCounter = {
     windowStart: Date.now(),
     count: 0,
-    MAX_PER_HOUR: 20
+    MAX_PER_HOUR: process.env.CIRCUIT_BREAKER_MAX ? parseInt(process.env.CIRCUIT_BREAKER_MAX) : 1000
 };
 
 // Danh sách Allowlist người gửi tin cậy (chỉ gắn nhãn, không bao giờ tự động cách ly/xóa)
@@ -245,7 +245,7 @@ function evaluateEmail(email) {
     const iocs = email.iocAnalysis?.iocs || email.iocAnalysis?.results || [];
     iocs.forEach(ioc => {
         const pt = ioc.sources?.phishtank || (Array.isArray(ioc.sources) && ioc.sources.includes('PhishTank') ? ioc : null);
-        if (pt && (pt.verified || pt.verdict === 'MALICIOUS' || pt.is_verified_phish)) {
+        if (pt && (pt.verdict === 'MALICIOUS' || pt.is_verified_phish || (pt.verified && pt.valid))) {
             hardRuleHits.push(`IOC '${ioc.iocValue || ioc.value}' được xác thực trong cơ sở dữ liệu PhishTank (Verified Phishing)`);
         }
 
@@ -279,6 +279,21 @@ function evaluateEmail(email) {
         const hasDoubleExtExe = fname.includes('.pdf.exe') || fname.includes('.doc.exe') || fname.includes('.xlsx.exe');
         if ((f.is_spoofed && isRealExecutable) || hasDoubleExtExe) {
             hardRuleHits.push(`Magic Bytes / Đuôi mở rộng phát hiện tệp ngụy tạo độc hại: '${f.filename}' (loại thực thi ${realType || 'PE Executable'})`);
+        }
+
+        // 1.5. Tệp nén có mật khẩu bảo vệ giải nén tự động phát hiện mã độc ngụy trang
+        if (f.archive_analysis?.has_malicious_inner_file) {
+            hardRuleHits.push(`Tệp nén '${f.filename}' có mật khẩu bảo vệ được giải nén tự động phát hiện payload độc hại: ${f.archive_analysis.dangerous_inner_files.join(', ')}`);
+        }
+
+        // 1.6. HTML Smuggling thả payload nhị phân vào bộ nhớ
+        if (f.html_analysis?.has_html_smuggling) {
+            hardRuleHits.push(`Tệp HTML '${f.filename}' sử dụng kỹ thuật HTML Smuggling tự động tạo payload độc hại trong bộ nhớ`);
+        }
+
+        // 1.7. Lệnh thực thi /Launch trong tệp PDF
+        if (f.pdf_analysis?.has_launch) {
+            hardRuleHits.push(`Tệp PDF '${f.filename}' chứa đối tượng lệnh /Launch nguy hiểm (khai thác lỗ hổng Adobe Reader thực thi ứng dụng ngoài)`);
         }
     });
 
@@ -423,21 +438,58 @@ function evaluateEmail(email) {
     if (email.contentAnalysis?.ai_analysis?.success === false) moduleErrorCount += 1;
     moduleScores.llm = Math.min(35, rawLlm);
 
-    // 2.4. Module URL (Trần: 35 điểm)
-    // Redirect >3 bước +5, href lệch +8, punycode +10, form đăng nhập trên domain mới +15
+    // 2.4. Module URL (Trần: 50 điểm)
+    // Tổng hợp điểm từ bộ quét url_scanner.py (risk_score, risk_level, flags)
+    // + các tín hiệu cấu trúc bổ sung (punycode, redirect nhiều bước, login+domain mới)
     let rawUrl = 0;
     const urls = email.urlAnalysis?.urls || email.urlAnalysis?.results || [];
     urls.forEach(u => {
-        if (u.redirect_count > 3 || (u.redirect_chain && u.redirect_chain.length > 3)) rawUrl += 5;
+        // A. Lấy điểm rủi ro từ bộ quét url_scanner.py (risk_score 0-100, risk_level LOW/MEDIUM/HIGH)
+        const urlRiskScore = u.risk?.risk_score || 0;
+        const urlRiskLevel = (u.risk?.risk_level || '').toUpperCase();
+        const urlFlags = u.risk?.flags || [];
+
+        if (urlRiskLevel === 'HIGH') {
+            rawUrl += 30;
+        } else if (urlRiskLevel === 'MEDIUM') {
+            rawUrl += 15;
+        } else if (urlRiskScore > 0) {
+            rawUrl += 5;
+        }
+
+        // B. Tín hiệu cấu trúc bổ sung (không trùng với bộ quét)
+        // Redirect nhiều bước (>3): url_scanner đã tính risk_score nhưng rule engine cũng cộng thêm
+        const redirectCount = u.redirect_chain?.total_redirects || u.redirect_count || 0;
+        if (redirectCount > 3) rawUrl += 5;
+
+        // Href mismatch (link hiển thị khác link thật)
         if (u.href_mismatch) rawUrl += 8;
-        if ((u.url || '').includes('xn--')) rawUrl += 10; // Punycode
+
+        // Punycode domain (giả mạo ký tự Unicode)
+        if ((u.url || '').includes('xn--')) rawUrl += 10;
+
+        // URL chứa login/verify + domain người gửi mới (<30 ngày)
         const isLogin = ['login', 'signin', 'auth', 'verify'].some(k => (u.url || '').toLowerCase().includes(k));
         if (isLogin && typeof domainAge === 'number' && domainAge < 30) {
             rawUrl += 15;
         }
+
+        // CONNECTION_FAILED hoặc SSL_ERROR trên URL chứa từ khóa nhạy cảm => đáng ngờ thêm
+        const chain = u.redirect_chain?.chain || [];
+        const hasConnFailed = chain.some(h => h.status === 'CONNECTION_FAILED' || h.status === 'SSL_ERROR');
+        const hasSuspiciousKeyword = ['login', 'verify', 'secure', 'account', 'banking', 'signin', 'update'].some(k => (u.url || '').toLowerCase().includes(k));
+        if (hasConnFailed && hasSuspiciousKeyword) {
+            rawUrl += 10;
+        }
     });
+
+    // Tín hiệu tổng hợp cấp email: Nếu overall_verdict = DANGEROUS/CAUTION
+    const urlOverallVerdict = (email.urlAnalysis?.overall_verdict || '').toUpperCase();
+    if (urlOverallVerdict === 'DANGEROUS') rawUrl += 10;
+    else if (urlOverallVerdict === 'CAUTION') rawUrl += 5;
+
     if (email.urlAnalysis?.error) moduleErrorCount += 1;
-    moduleScores.url = Math.min(35, rawUrl);
+    moduleScores.url = Math.min(50, rawUrl);
 
     // 2.5. Module Tệp đính kèm (Trần: 40 điểm)
     // Đuôi kép +25, đuôi rủi ro +20, VT 1–4 engine +15
@@ -544,17 +596,88 @@ function evaluateEmail(email) {
         });
     }
 
-    // 3.7. Xác thực Máy chủ gửi Bất thường + AI phát hiện Phishing / Lừa đảo
+    // Biến dùng chung cho các quy tắc tương quan 3.7 - 3.11
     const hasAuthAnomaly = (spfStatus === 'fail' || spfStatus === 'softfail' || dmarcStatus === 'fail' || dmarcStatus === 'none');
     const aiVerdict = (email.contentAnalysis?.ai_analysis?.data?.verdict || email.contentAnalysis?.contentVerdict || '').toUpperCase();
     const seScore = (email.socialEngineeringScore || email.contentAnalysis?.ai_analysis?.data?.social_engineering_score || 0);
     const isAiPhishing = (aiVerdict === 'PHISHING' || aiVerdict === 'SUSPICIOUS' || seScore >= 60 || tactics.length > 0);
 
-    if (hasAuthAnomaly && isAiPhishing) {
-        rawHeader += 15;
-        rawLlm += 15;
+    // Hàm trích xuất số lượng và tỷ lệ động cơ VirusTotal phát hiện độc hại trên URL
+    function getUrlVtInfo(u) {
+        let count = 0;
+        let ratio = '';
+        if (typeof u.fallback_scan?.virustotal?.malicious === 'number') count = u.fallback_scan.virustotal.malicious;
+        else if (typeof u.fallback_scan?.virustotal?.malicious_count === 'number') count = u.fallback_scan.virustotal.malicious_count;
+        else if (typeof u.virustotal?.malicious === 'number') count = u.virustotal.malicious;
+        else if (typeof u.virustotal?.malicious_count === 'number') count = u.virustotal.malicious_count;
+
+        if (u.fallback_scan?.virustotal?.ratio) ratio = u.fallback_scan.virustotal.ratio;
+        else if (u.virustotal?.ratio) ratio = u.virustotal.ratio;
+
+        if (count === 0) {
+            const flag = (u.risk?.flags || []).find(f => f.includes('VirusTotal:') && f.includes('Antivirus'));
+            if (flag) {
+                const m = flag.match(/(\d+)\/(\d+)/);
+                if (m) {
+                    count = parseInt(m[1], 10);
+                    ratio = `${m[1]}/${m[2]}`;
+                }
+            }
+        }
+        return { count, ratio: ratio || (count > 0 ? `${count} engines` : '') };
+    }
+
+    // 3.7. URL bị VirusTotal/URLScan phát hiện ĐỘC HẠI
+    const vtMaliciousUrls = [];
+    const highRiskUrls = [];
+    urls.forEach(u => {
+        const vtInfo = getUrlVtInfo(u);
+        const isMal = vtInfo.count > 0 || (u.fallback_scan?.virustotal?.verdict === 'MALICIOUS') || (u.virustotal?.verdict === 'MALICIOUS');
+        if (isMal) {
+            vtMaliciousUrls.push({ ...u, vtCount: vtInfo.count, vtRatio: vtInfo.ratio });
+        } else if ((u.risk?.risk_level || '').toUpperCase() === 'HIGH') {
+            highRiskUrls.push(u);
+        }
+    });
+
+    if (vtMaliciousUrls.length > 0) {
+        rawUrl += 25;
+        vtMaliciousUrls.sort((a, b) => (b.vtCount || 0) - (a.vtCount || 0));
+
+        // Liệt kê các domain độc hại đã xác thực (tối đa 3 domain để tránh quá dài)
+        const uniqueMalDomains = [];
+        const seenDomains = new Set();
+        for (const item of vtMaliciousUrls) {
+            let domainStr = item.domain || '';
+            try {
+                if (!domainStr && item.url) domainStr = new URL(item.url).hostname;
+            } catch (_) {
+                domainStr = item.url || '';
+            }
+            if (domainStr && !seenDomains.has(domainStr)) {
+                seenDomains.add(domainStr);
+                uniqueMalDomains.push(`${domainStr} (${item.vtRatio || item.vtCount + ' Antivirus'})`);
+            }
+        }
+
+        const malText = uniqueMalDomains.slice(0, 3).join(', ');
         correlationBonuses.push({
-            rule: `Xác thực máy chủ gửi bất thường + AI phát hiện Dấu hiệu Phishing/Thao túng`
+            rule: `Phát hiện URL độc hại đã xác thực: ${malText} [VirusTotal]`
+        });
+        if (isDomainNotFound || hasAuthAnomaly) {
+            rawDomain += 10;
+        }
+    } else if (highRiskUrls.length > 0) {
+        rawUrl += 15;
+        const top = highRiskUrls[0];
+        let domainStr = top.domain || '';
+        try {
+            if (!domainStr && top.url) domainStr = new URL(top.url).hostname;
+        } catch (_) {
+            domainStr = top.url || '';
+        }
+        correlationBonuses.push({
+            rule: `Liên kết có dấu hiệu rủi ro cao từ bộ quét: ${domainStr}`
         });
     }
 
@@ -567,12 +690,12 @@ function evaluateEmail(email) {
         });
     }
 
-    // 3.9. Tên miền người gửi không tồn tại/không hợp lệ + AI phát hiện Phishing
-    if (isDomainNotFound && (isAiPhishing || aiVerdict === 'PHISHING' || seScore >= 60)) {
-        rawDomain += 25;
-        rawLlm += 20;
+    // 3.9. Tóm tắt Đánh giá AI: Chỉ 1 dòng duy nhất, ngắn gọn, súc tích
+    if (isAiPhishing) {
+        rawLlm += 15;
+        const tacticsSummary = tactics.length > 0 ? tactics.slice(0, 2).join(', ') : 'Thao túng tâm lý / Dẫn dụ';
         correlationBonuses.push({
-            rule: `Tên miền người gửi không tồn tại/không hợp lệ (${testDomain || 'Không xác định'}) + AI phát hiện Phishing`
+            rule: `AI nhận định Phishing: ${tacticsSummary} (Điểm thao túng: ${seScore}/100)`
         });
     }
 
@@ -587,16 +710,7 @@ function evaluateEmail(email) {
         });
     }
 
-    // 3.11. AI phát hiện Phishing/Lừa đảo + Lệch tên miền (Domain Mismatch)
-    if (isAiPhishing && hasDomainMismatchAnomaly) {
-        rawHeader += 15;
-        rawLlm += 15;
-        correlationBonuses.push({
-            rule: `AI phát hiện Phishing/Lừa đảo + Lệch tên miền người gửi (Domain Mismatch)`
-        });
-    }
-
-    // 3.12. Lạm dụng dịch vụ hợp pháp để phishing (Google Forms/Docs/SharePoint)
+    // 3.11. Lạm dụng dịch vụ hợp pháp để phishing (Google Forms/Docs/SharePoint)
     const legitimateServiceDomains = ['google.com', 'googleapis.com', 'dropbox.com', 'sharepoint.com', 'onedrive.com', 'outlook.com', 'office365.com'];
     const senderIsLegitService = legitimateServiceDomains.some(d => testDomain.endsWith(d));
     const hasGoogleFormsLink = urls.some(u => {
@@ -611,12 +725,59 @@ function evaluateEmail(email) {
         });
     }
 
-    // 3.13. AI Phishing mạnh + Bất thường kỹ thuật từ Header
-    if ((aiVerdict === 'PHISHING' || seScore >= 60) && anomalies.length > 0) {
-        rawLlm += 10;
-        rawHeader += 10;
+    // 3.12. Callback Phishing / TOAD (Telephone-Oriented Attack Delivery)
+    const phoneAnalysis = email.contentAnalysis?.phone_analysis || {};
+    const extractedPhones = email.contentAnalysis?.extracted_phones || phoneAnalysis.phones || [];
+    const isToadSuspected = phoneAnalysis.is_toad_suspected || false;
+    const toadFinancialWords = ['invoice', 'subscription', 'renewal', 'geeksquad', 'norton', 'mcafee', 'paypal', 'hóa đơn', 'gia hạn', 'hoàn tiền', 'khiếu nại', 'cước phí'];
+    const hasToadKeywords = toadFinancialWords.some(k => subject.includes(k) || contentSummary.includes(k));
+
+    if ((isToadSuspected || (extractedPhones.length > 0 && hasToadKeywords)) && (urls.length === 0 || rawUrl < 15)) {
+        rawLlm += 25;
+        const phoneList = extractedPhones.slice(0, 2).join(', ');
         correlationBonuses.push({
-            rule: `AI Phishing mạnh + Bất thường kỹ thuật từ Header`
+            rule: `Phát hiện Callback Phishing / TOAD: Mạo danh tổng đài hỗ trợ/hóa đơn thúc ép gọi hotline (${phoneList || 'SĐT trong thư'})`
+        });
+    }
+
+    // 3.13. OAuth Consent & Device Code Phishing (RFC 8628)
+    const oauthUrlItem = urls.find(u => u.oauth_analysis?.is_device_code_phishing || u.oauth_analysis?.is_excessive_scope);
+    if (oauthUrlItem) {
+        rawUrl += 30;
+        const oa = oauthUrlItem.oauth_analysis;
+        const oauthLabel = oa.is_device_code_phishing 
+            ? 'Device Code Phishing (RFC 8628 - Chiếm token không cần mật khẩu)' 
+            : `OAuth Consent Phishing (Đòi quyền nhạy cảm: ${oa.dangerous_scopes?.join(', ') || 'Quyền cao'})`;
+        correlationBonuses.push({
+            rule: `Phát hiện ${oauthLabel} lợi dụng hạ tầng xác thực chính danh (${oauthUrlItem.domain || 'OAuth'})`
+        });
+    }
+
+    // 3.14. Tệp nén có mật khẩu bảo vệ được giải mã tự động (Password-Protected Archive Evasion)
+    const unlockedArchive = attachments.find(f => f.archive_analysis?.unlocked);
+    if (unlockedArchive) {
+        rawAtt += 25;
+        const pwdUsed = unlockedArchive.archive_analysis?.used_password || 'mật khẩu trong thư';
+        correlationBonuses.push({
+            rule: `Giải nén tự động tệp nén bảo vệ mật khẩu (${unlockedArchive.filename}) bằng mật khẩu bóc tách từ thư: '${pwdUsed}'`
+        });
+    }
+
+    // 3.15. Phân tích Tĩnh Chuyên sâu: PDF Object / Macro VBA tự động kích hoạt
+    const deepMalFile = attachments.find(f => 
+        f.pdf_analysis?.has_open_action || f.pdf_analysis?.has_javascript || f.pdf_analysis?.has_embedded_files ||
+        (f.macro_analysis?.auto_hooks && f.macro_analysis.auto_hooks.length > 0)
+    );
+    if (deepMalFile) {
+        rawAtt += 30;
+        let threatDetail = '';
+        if (deepMalFile.pdf_analysis?.has_open_action || deepMalFile.pdf_analysis?.has_javascript) {
+            threatDetail = `PDF Object (${deepMalFile.pdf_analysis.suspicious_objects?.join(', ') || '/OpenAction'})`;
+        } else if (deepMalFile.macro_analysis?.auto_hooks?.length > 0) {
+            threatDetail = `Macro VBA Hook (${deepMalFile.macro_analysis.auto_hooks.join(', ')})`;
+        }
+        correlationBonuses.push({
+            rule: `Phân tích Tĩnh Chuyên sâu: Phát hiện mã tự động kích hoạt trong tệp tài liệu: ${deepMalFile.filename} [${threatDetail}]`
         });
     }
 
@@ -634,7 +795,7 @@ function evaluateEmail(email) {
             moduleScores.ioc = 50;
             moduleScores.url = Math.max(moduleScores.url, 35);
         }
-        if (hardRuleHits.some(h => h.includes('Tệp đính kèm') || h.includes('Magic Bytes'))) {
+        if (hardRuleHits.some(h => h.includes('Tệp đính kèm') || h.includes('Magic Bytes') || h.includes('Tệp nén') || h.includes('Tệp HTML') || h.includes('Tệp PDF'))) {
             moduleScores.attachment = 50;
         }
         if (hardRuleHits.some(h => h.includes('Mạo danh domain nội bộ'))) {
@@ -698,12 +859,20 @@ function evaluateEmail(email) {
         };
     }
 
-    // 4.2. Nguyên tắc LLM Guard & Escalation khi có IOC độc hại
+    // 4.2. Nguyên tắc LLM Guard & Escalation khi có IOC độc hại hoặc Callback Phishing
     // Nếu có IOC độc hại đã xác thực trên VirusTotal/Threat Intel -> Bắt buộc điểm tối thiểu >= 65 (SUSPICIOUS)
     if (hasMaliciousIoc && totalScore < 50) {
         totalScore = 65;
         correlationBonuses.push({
             rule: 'Tự động nâng cấp mức cảnh báo (Escalation): Phát hiện IOC Độc hại đã xác thực từ Threat Intel'
+        });
+    }
+
+    // Nếu phát hiện Callback Phishing / TOAD -> Bắt buộc điểm tối thiểu >= 55 (SUSPICIOUS) để cảnh báo SOC
+    if (isToadSuspected && totalScore < 55) {
+        totalScore = 55;
+        correlationBonuses.push({
+            rule: 'Tự động nâng cấp cảnh báo Vishing (Escalation): Phát hiện kỹ thuật Callback Phishing / TOAD'
         });
     }
 

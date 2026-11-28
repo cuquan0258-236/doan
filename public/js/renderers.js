@@ -46,12 +46,30 @@ function updateStats() {
     const elTotal = document.getElementById('stat-total');
     if (elTotal) elTotal.textContent = emails.length;
 
+    let pendingCount = 0;
+    let maliciousCount = 0;
+    let suspiciousCount = 0;
+    let cleanCount = 0;
+
     const isUnanalyzed = e => !e.headerAnalysis && !e.contentAnalysis && !e.urlAnalysis && !e.attachmentAnalysis && !e.iocAnalysis;
 
-    const pendingCount = emails.filter(isUnanalyzed).length;
-    const maliciousCount = emails.filter(e => !isUnanalyzed(e) && (e.riskLevel === 'MALICIOUS' || e.riskLevel === 'HIGH' || (e.riskScore || 0) >= 75)).length;
-    const suspiciousCount = emails.filter(e => !isUnanalyzed(e) && (e.riskLevel === 'SUSPICIOUS' || e.riskLevel === 'MEDIUM' || ((e.riskScore || 0) >= 50 && (e.riskScore || 0) < 75))).length;
-    const cleanCount = emails.filter(e => !isUnanalyzed(e) && (e.riskLevel === 'CLEAN' || e.riskLevel === 'LOW' || ((e.riskScore || 0) < 50 && e.riskScore !== null && e.riskScore !== undefined))).length;
+    emails.forEach(e => {
+        if (isUnanalyzed(e) || !e.riskLevel || e.riskLevel === 'UNANALYZED' || e.riskLevel === 'INCONCLUSIVE') {
+            pendingCount++;
+            return;
+        }
+
+        const level = (e.riskLevel || '').toUpperCase();
+        if (level === 'MALICIOUS' || level === 'HIGH') {
+            maliciousCount++;
+        } else if (level === 'SUSPICIOUS' || level === 'MEDIUM') {
+            suspiciousCount++;
+        } else if (level === 'CLEAN' || level === 'LOW') {
+            cleanCount++;
+        } else {
+            pendingCount++;
+        }
+    });
 
     const elPending = document.getElementById('stat-pending');
     if (elPending) elPending.textContent = pendingCount;
@@ -67,96 +85,210 @@ function updateStats() {
  * Hiển thị kết quả Phân tích Social Engineering & Nội dung AI (Qwen 2.5 Local)
  */
 function renderContentAnalysis(ca) {
+    if (!ca) {
+        return `<div class="card" style="color:#888; text-align:center; padding:20px;">Chưa có dữ liệu phân tích Social Engineering.</div>`;
+    }
+
     const ai = ca.ai_analysis?.data || {};
+    const aiError = ca.ai_analysis?.error;
     const meta = ca.metadata || {};
     const keywords = ca.keywords_detected || {};
     const urls = ca.extracted_urls || [];
-    const seScore = ai.social_engineering_score ?? 'N/A';
-    const verdict = ai.verdict || 'UNKNOWN';
-    const urgency = ai.urgency_level || 'LOW';
+    const verdict = (ai.verdict || 'UNKNOWN').toUpperCase();
+    const urgency = (ai.urgency_level || 'LOW').toUpperCase();
 
+    // Màu sắc và nhãn Đánh giá
     let verdictColor = '#2ed573';
-    if (verdict === 'PHISHING') verdictColor = '#ff4757';
-    else if (verdict === 'SUSPICIOUS') verdictColor = '#ffa502';
+    let verdictIcon = '🟢';
+    let verdictTitle = 'AN TOÀN (CLEAN)';
+    let verdictDesc = 'Nội dung thư thông thường, không phát hiện thủ thuật thao túng tâm lý.';
 
+    if (verdict === 'PHISHING') {
+        verdictColor = '#ff4757';
+        verdictIcon = '🔴';
+        verdictTitle = 'NGUY CƠ CAO (PHISHING)';
+        verdictDesc = 'Phát hiện hành vi dẫn dụ / thao túng tâm lý rõ rệt';
+    } else if (verdict === 'SUSPICIOUS') {
+        verdictColor = '#ffa502';
+        verdictIcon = '🟡';
+        verdictTitle = 'ĐÁNG NGỜ (SUSPICIOUS)';
+        verdictDesc = 'Có yếu tố nghi vấn về đòn tâm lý hoặc thúc ép hành động';
+    } else if (verdict === 'UNKNOWN') {
+        verdictColor = '#a4b0be';
+        verdictIcon = '⚪';
+        verdictTitle = 'CHƯA RÕ (UNKNOWN)';
+        verdictDesc = 'Không đủ dữ kiện hoặc mô hình chưa đưa ra kết luận rõ ràng';
+    }
+
+    // Màu sắc Mức độ khẩn cấp
     let urgencyColor = '#2ed573';
-    if (urgency === 'CRITICAL' || urgency === 'HIGH') urgencyColor = '#ff4757';
-    else if (urgency === 'MEDIUM') urgencyColor = '#ffa502';
+    let urgencyIcon = 'ℹ️';
+    let urgencyDesc = 'Bình thường';
+    if (urgency === 'CRITICAL') {
+        urgencyColor = '#ff4757';
+        urgencyIcon = '🚨';
+        urgencyDesc = 'Đặc biệt khẩn cấp';
+    } else if (urgency === 'HIGH') {
+        urgencyColor = '#ff4757';
+        urgencyIcon = '🔥';
+        urgencyDesc = 'Khẩn cấp cao';
+    } else if (urgency === 'MEDIUM') {
+        urgencyColor = '#ffa502';
+        urgencyIcon = '⚠️';
+        urgencyDesc = 'Trung bình';
+    }
 
-    const tacticsHtml = (ai.tactics || []).map(t =>
-        `<span style="background:#a55eea22; color:#a55eea; border:1px solid #a55eea55; padding:3px 8px; border-radius:12px; font-size:11px; margin-right:6px; font-weight:600;">🛡️ ${escHtml(t)}</span>`
-    ).join('') || '<span style="color:#666;">Không phát hiện</span>';
+    // Chiến thuật Social Engineering
+    const tactics = ai.tactics || [];
+    const tacticsHtml = tactics.length > 0 ? tactics.map(t =>
+        `<span style="display:inline-flex; align-items:center; gap:5px; background:#a55eea18; color:#c084fc; border:1px solid #a55eea44; padding:5px 10px; border-radius:6px; font-size:11.5px; font-weight:600;">
+            <span>🛡️</span> ${escHtml(t)}
+        </span>`
+    ).join('') : '<div style="color:#2ed573; font-size:12px; display:flex; align-items:center; gap:6px;"><span>✅</span> Không phát hiện chiến thuật thao túng rõ rệt.</div>';
 
-    const keywordsHtml = Object.keys(keywords).map(cat => `
-        <div style="margin-bottom: 6px;">
-            <strong style="color: #ffa502; font-size: 12px;">${escHtml(cat)}:</strong>
-            ${keywords[cat].map(kw => `<span style="background:#ffa50222; color:#ffa502; padding:2px 6px; border-radius:4px; font-size:11px; margin-left:4px;">"${escHtml(kw)}"</span>`).join('')}
+    // Từ khóa kích động tâm lý
+    const catKeys = Object.keys(keywords).filter(cat => keywords[cat] && keywords[cat].length > 0);
+    const keywordsHtml = catKeys.length > 0 ? catKeys.map(cat => `
+        <div style="margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid #ffffff08;">
+            <div style="color:#ffa502; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.3px; margin-bottom:4px;">
+                ⚡ ${escHtml(cat)}:
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                ${keywords[cat].map(kw => `<span style="background:#ffa50218; color:#ffbe76; border:1px solid #ffa50244; padding:2px 7px; border-radius:4px; font-size:11.5px; font-family:'Consolas',monospace;">"${escHtml(kw)}"</span>`).join('')}
+            </div>
         </div>
-    `).join('') || '<div style="color:#2ed573; font-size:12px;">✅ Không phát hiện từ khóa giật gân, đe dọa.</div>';
+    `).join('') : '<div style="color:#2ed573; font-size:12px; display:flex; align-items:center; gap:6px;"><span>✅</span> Không phát hiện từ khóa giật gân, đe dọa trong nội dung.</div>';
+
+    // Danh sách liên kết bóc tách
+    const urlsHtml = urls.length > 0 ? `
+        <div style="background:#0f1420; border-radius:8px; padding:12px 14px; border:1px solid #ffffff0d; margin-bottom:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <div style="font-size:11.5px; color:#ff4757; font-weight:bold; text-transform:uppercase; letter-spacing:0.5px; display:flex; align-items:center; gap:6px;">
+                    <span>🔗</span> LIÊN KẾT BÓC TÁCH TỪ NỘI DUNG THƯ (${urls.length})
+                </div>
+                <span style="font-size:11px; color:#888;">Đã đồng bộ sang bộ quét URL</span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+                ${urls.map(u => `
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; background:#090d15; padding:7px 12px; border-radius:6px; border:1px solid #ff475722;">
+                        <span style="color:#ff6b6b; font-family:'Consolas',monospace; font-size:11.5px; word-break:break-all; display:flex; align-items:center; gap:6px;">
+                            <span style="color:#ff4757;">•</span> ${escHtml(u)}
+                        </span>
+                        <a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer" style="color:#45aaf2; font-size:11px; text-decoration:none; white-space:nowrap; padding:2px 8px; background:#45aaf215; border:1px solid #45aaf233; border-radius:4px;">
+                            Mở link ↗
+                        </a>
+                    </div>
+                `).join('')}
+            </div>
+        </div>
+    ` : `
+        <div style="background:#0f1420; border-radius:8px; padding:10px 14px; border:1px solid #ffffff0d; margin-bottom:14px; color:#2ed573; font-size:12px; display:flex; align-items:center; gap:6px;">
+            <span>✅</span> Không phát hiện liên kết URL nào trong nội dung email.
+        </div>
+    `;
+
+    // Nội dung văn bản thuần túy (Collapsible Details)
+    const cleanBodyText = ca.clean_body || '';
+    const charCount = meta.body_length_chars || cleanBodyText.length;
+    const cleanBodyHtml = `
+        <details open style="background:#0f1420; border-radius:8px; border:1px solid #ffffff0d; overflow:hidden;">
+            <summary style="padding:10px 14px; cursor:pointer; font-size:12px; font-weight:600; color:#aaa; display:flex; justify-content:space-between; align-items:center; user-select:none; background:#121826;">
+                <span style="display:flex; align-items:center; gap:6px; color:#ddd;">
+                    <span>📄</span> VĂN BẢN GỐC THUẦN TÚY (ĐÃ BÓC TÁCH HTML)
+                </span>
+                <span style="font-size:11px; color:#888; font-weight:normal;">${charCount} ký tự | Nhấn để đóng / mở</span>
+            </summary>
+            <div style="padding:12px 14px; background:#090d15;">
+                <pre style="background:transparent; color:#cbd5e1; font-family:'Consolas',monospace; font-size:11.5px; line-height:1.6; white-space:pre-wrap; word-break:break-word; max-height:160px; overflow-y:auto; margin:0; padding:0;">${escHtml(cleanBodyText || '(Không có nội dung văn bản)')}</pre>
+            </div>
+        </details>
+    `;
 
     return `
-        <div class="card" style="border: 1px solid #a55eea55; background: #161b2b; margin-bottom: 20px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid #ffffff10; padding-bottom:10px;">
+        <div class="card" style="border: 1px solid #a55eea44; background: #161b2b; margin-bottom: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.25);">
+            <!-- Tiêu đề & Thông số Model AI -->
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid #ffffff10; padding-bottom:12px;">
                 <h3 style="color:#a55eea; margin:0; font-size:14px; display:flex; align-items:center; gap:8px;">
                     <span>🧠</span> KẾT QUẢ PHÂN TÍCH SOCIAL ENGINEERING (AI QWEN 2.5 LOCAL)
                 </h3>
-                <span style="font-size:11px; color:#888;">Model: ${escHtml(ca.ai_analysis?.model || 'qwen2.5:3b')}</span>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:11px; background:#a55eea1a; color:#c084fc; border:1px solid #a55eea44; padding:2px 8px; border-radius:4px; font-weight:600;">Model: ${escHtml(ca.ai_analysis?.model || 'qwen2.5:3b')}</span>
+                    <span style="font-size:11px; background:#2ed57315; color:#2ed573; border:1px solid #2ed57333; padding:2px 8px; border-radius:4px;">Ollama Local</span>
+                </div>
             </div>
 
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 16px;">
-                <!-- SE Assessment -->
-                <div style="background:#0f1420; border-radius:8px; padding:14px; text-align:center; border: 1px solid #ffffff0a; display:flex; flex-direction:column; justify-content:center; align-items:center;">
-                    <div style="font-size:11px; color:#888; text-transform:uppercase; margin-bottom:8px; font-weight:600; letter-spacing:0.5px;">Đánh Giá Thao Túng Tâm Lý</div>
-                    <div style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:6px; font-size:13px; font-weight:bold; background:${verdictColor}22; color:${verdictColor}; border:1px solid ${verdictColor}44; margin-bottom:8px;">
-                        <span>${verdict === 'PHISHING' ? '🔴' : verdict === 'SUSPICIOUS' ? '🟡' : '🟢'}</span>
-                        <span>${verdict === 'PHISHING' ? 'NGUY CƠ CAO (PHISHING)' : verdict === 'SUSPICIOUS' ? 'ĐÁNG NGỜ (SUSPICIOUS)' : 'AN TOÀN (CLEAN)'}</span>
+            ${aiError ? `
+                <div style="background:#ff475718; color:#ff4757; border:1px solid #ff475744; border-radius:8px; padding:12px 16px; margin-bottom:14px; font-size:12.5px;">
+                    ⚠️ <strong>Lỗi phân tích AI:</strong> ${escHtml(aiError)}
+                </div>
+            ` : ''}
+
+            <!-- Khối 1: Đánh Giá & Nhận Định Chuyên Gia AI (2 cột cân đối) -->
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:14px; margin-bottom:14px;">
+                <!-- Cột trái: Chỉ số & Đánh giá rủi ro -->
+                <div style="background:#0f1420; border-radius:8px; padding:14px; border:1px solid #ffffff0d; display:flex; flex-direction:column; justify-content:space-between; gap:12px;">
+                    <div>
+                        <div style="font-size:11px; color:#888; text-transform:uppercase; font-weight:600; letter-spacing:0.5px; margin-bottom:6px;">Đánh Giá Thao Túng Tâm Lý</div>
+                        <div style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:6px; font-size:12.5px; font-weight:bold; background:${verdictColor}22; color:${verdictColor}; border:1px solid ${verdictColor}44; margin-bottom:4px;">
+                            <span>${verdictIcon}</span>
+                            <span>${verdictTitle}</span>
+                        </div>
+                        <div style="font-size:11.5px; color:#aaa; line-height:1.4;">${verdictDesc}</div>
                     </div>
-                    <div style="font-size:11.5px; color:#aaa; line-height:1.4;">
-                        ${verdict === 'PHISHING' ? 'Phát hiện hành vi dẫn dụ / thao túng tâm lý rõ rệt' : verdict === 'SUSPICIOUS' ? 'Có yếu tố nghi vấn về đòn tâm lý trong thư' : 'Nội dung thư thông thường, không phát hiện dẫn dụ'}
+
+                    <div style="border-top:1px solid #ffffff0a; padding-top:10px; display:flex; justify-content:space-between; align-items:center;">
+                        <span style="font-size:11px; color:#888; font-weight:600; text-transform:uppercase;">Mức độ khẩn cấp (Urgency):</span>
+                        <span style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:4px; font-size:11.5px; font-weight:bold; background:${urgencyColor}22; color:${urgencyColor}; border:1px solid ${urgencyColor}44;">
+                            ${urgencyIcon} ${urgency} (${urgencyDesc})
+                        </span>
+                    </div>
+
+                    ${ai.primary_target && ai.primary_target !== 'N/A' ? `
+                        <div style="border-top:1px solid #ffffff0a; padding-top:10px;">
+                            <div style="font-size:11px; color:#888; font-weight:600; text-transform:uppercase; margin-bottom:4px;">🎯 Mục tiêu nghi vấn:</div>
+                            <div style="font-size:12px; color:#e0e0e0; background:#ffffff05; padding:7px 10px; border-radius:4px; border-left:3px solid #ffa502; line-height:1.4;">
+                                ${escHtml(ai.primary_target)}
+                            </div>
+                        </div>
+                    ` : ''}
+                </div>
+
+                <!-- Cột phải: Nhận định chuyên sâu của AI -->
+                <div style="background:#0f1420; border-radius:8px; padding:16px; border:1px solid #a55eea33; border-left:4px solid #a55eea; display:flex; flex-direction:column; justify-content:space-between;">
+                    <div>
+                        <div style="font-size:12px; color:#a55eea; font-weight:bold; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
+                            <span>💡</span> CHUYÊN GIA AI NHẬN XÉT (SOC ANALYST INSIGHT):
+                        </div>
+                        <div style="font-size:13px; color:#e0e0e0; line-height:1.6; font-style:italic; background:#a55eea0a; padding:12px 14px; border-radius:6px; border:1px dashed #a55eea33;">
+                            "${escHtml(ai.explanation || 'Không có nhận xét phân tích từ AI.')}"
+                        </div>
+                    </div>
+                    <div style="margin-top:10px; font-size:11px; color:#777; display:flex; justify-content:space-between; align-items:center;">
+                        <span>Phân tích ngữ nghĩa tự động từ mô hình LLM chuyên biệt</span>
+                        <span style="color:#a55eea; font-weight:600;">SOAR Content Agent</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Khối 2: Chiến Thuật & Bằng Chứng Từ Khóa (2 cột cân đối) -->
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:14px; margin-bottom:14px;">
+                <!-- Chiến thuật -->
+                <div style="background:#0f1420; border-radius:8px; padding:14px; border:1px solid #ffffff0d;">
+                    <div style="font-size:11px; color:#888; text-transform:uppercase; font-weight:600; letter-spacing:0.5px; margin-bottom:10px; display:flex; align-items:center; gap:6px;">
+                        <span>🛡️</span> CHIẾN THUẬT SOCIAL ENGINEERING (${tactics.length})
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                        ${tacticsHtml}
                     </div>
                 </div>
 
-                <!-- Urgency & Target -->
-                <div style="background:#0f1420; border-radius:8px; padding:14px; border: 1px solid #ffffff0a;">
-                    <div style="font-size:11px; color:#888; text-transform:uppercase; margin-bottom:6px;">Mức Độ Khẩn Cấp (Urgency)</div>
-                    <span style="display:inline-block; padding:4px 10px; border-radius:4px; font-size:12px; font-weight:bold; background:${urgencyColor}22; color:${urgencyColor}; margin-bottom:10px;">
-                        🚨 ${urgency}
-                    </span>
-                    <div style="font-size:11px; color:#888; text-transform:uppercase; margin-bottom:4px;">Mục tiêu nghi vấn:</div>
-                    <div style="font-size:12px; color:#ddd; line-height:1.4;">${escHtml(ai.primary_target || 'N/A')}</div>
-                </div>
-
-                <!-- Tactics -->
-                <div style="background:#0f1420; border-radius:8px; padding:14px; border: 1px solid #ffffff0a;">
-                    <div style="font-size:11px; color:#888; text-transform:uppercase; margin-bottom:8px;">Chiến thuật Social Engineering</div>
-                    <div style="display:flex; flex-wrap:wrap; gap:6px;">${tacticsHtml}</div>
-                </div>
-            </div>
-
-            <!-- AI Explanation -->
-            <div style="background:#0f1420; border-left:3px solid #a55eea; border-radius:6px; padding:12px 16px; margin-bottom:16px;">
-                <div style="font-size:12px; color:#a55eea; font-weight:bold; margin-bottom:4px;">💡 Chuyên gia AI nhận xét:</div>
-                <div style="font-size:13px; color:#e0e0e0; line-height:1.5;">${escHtml(ai.explanation || 'Không có nhận xét')}</div>
-            </div>
-
-            <!-- Detected Keywords -->
-            <div style="background:#0f1420; border-radius:8px; padding:12px 16px; margin-bottom:16px;">
-                <div style="font-size:12px; color:#888; font-weight:bold; margin-bottom:8px;">🎯 Từ khóa kích động tâm lý phát hiện được:</div>
-                ${keywordsHtml}
-            </div>
-
-            <!-- Clean Text Content -->
-            <div style="background:#0f1420; border-radius:8px; padding:12px 16px;">
-                <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-                    <span style="font-size:12px; color:#888; font-weight:bold;">📄 Văn bản thuần túy (đã bóc sạch HTML):</span>
-                    <span style="font-size:11px; color:#666;">${meta.body_length_chars || 0} ký tự | ${urls.length} links</span>
-                </div>
-                <pre style="background:#090d15; color:#aaa; padding:10px; border-radius:6px; font-family:'Consolas',monospace; font-size:11px; white-space:pre-wrap; max-height:140px; overflow-y:auto;">${escHtml(ca.clean_body || '')}</pre>
-                ${urls.length > 0 ? `
-                    <div style="margin-top:8px; font-size:11px; color:#ff4757;">
-                        🔗 <strong>Links cào được:</strong> ${urls.map(u => `<code style="background:#ff475715; color:#ff6b6b; padding:1px 4px; border-radius:3px;">${escHtml(u)}</code>`).join(', ')}
+                <!-- Từ khóa kích động -->
+                <div style="background:#0f1420; border-radius:8px; padding:14px; border:1px solid #ffffff0d;">
+                    <div style="font-size:11px; color:#888; text-transform:uppercase; font-weight:600; letter-spacing:0.5px; margin-bottom:10px; display:flex; align-items:center; gap:6px;">
+                        <span>🎯</span> TỪ KHÓA KÍCH ĐỘNG TÂM LÝ THEO DANH MỤC
                     </div>
-                ` : ''}
+                    ${keywordsHtml}
+                </div>
             </div>
         </div>
     `;
@@ -186,9 +318,6 @@ function renderUrlAnalysis(ua) {
             <div style="background:#0f1420; border-radius:8px; padding:14px; margin-bottom:12px; border: 1px solid ${rColor}44; border-left: 3px solid ${rColor};">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                     <code style="font-size:12px; color:#00d4ff; word-break:break-all;">${escHtml(u.url)}</code>
-                    <span style="padding:3px 10px; border-radius:4px; font-size:11px; font-weight:bold; background:${rColor}22; color:${rColor}; white-space:nowrap; margin-left:8px;">
-                        ${r.risk_level || 'N/A'} (${r.risk_score || 0})
-                    </span>
                 </div>
 
                 <!-- Redirect Chain -->
@@ -211,7 +340,7 @@ function renderUrlAnalysis(ua) {
                     </div>
                 ` : ''}
 
-                <!-- URLScan -->
+                <!-- Kết quả quét: Ưu tiên URLScan.io số 1; chỉ khi URLScan không thể quét mới chuyển sang VirusTotal -->
                 ${us.status === 'success' ? `
                     <div style="margin-top:8px; padding:8px 12px; background:#1a2836; border-radius:6px;">
                         <div style="font-size:11px; color:#888; font-weight:bold; margin-bottom:4px;">🌐 URLScan.io Sandbox:</div>
@@ -224,21 +353,52 @@ function renderUrlAnalysis(ua) {
                         <a href="${us.scan_url}" target="_blank" style="font-size:11px; color:#00d4ff; text-decoration:none;">🔍 Xem chi tiết trên URLScan.io →</a>
                         ${us.screenshot_url ? `<div style="margin-top:6px;"><img src="${us.screenshot_url}" style="max-width:100%; border-radius:6px; border:1px solid #ffffff15;" onerror="this.style.display='none'"></div>` : ''}
                     </div>
-                ` : us.status === 'skipped' ? `<div style="font-size:11px; color:#666; margin-top:4px;">ℹ️ URLScan.io: ${escHtml(us.reason || 'Không có API key')}</div>` : ''}
+                ` : us.status === 'pending' ? `
+                    <div style="margin-top:8px; padding:8px 12px; background:#1a2836; border-radius:6px; border-left:3px solid #00d4ff;">
+                        <div style="font-size:11px; color:#00d4ff; font-weight:bold; margin-bottom:2px;">⏳ URLScan.io Sandbox:</div>
+                        <div style="font-size:11px; color:#ddd;">Đang mở máy ảo phân tích link... <a href="${us.scan_url}" target="_blank" style="color:#00d4ff; text-decoration:none; margin-left:6px; font-weight:bold;">Xem trực tiếp trên URLScan.io →</a></div>
+                    </div>
+                ` : u.fallback_scan && u.fallback_scan.virustotal && u.fallback_scan.virustotal.status === 'success' ? (() => {
+                    const vt = u.fallback_scan.virustotal;
+                    const mg = u.fallback_scan.resource_inspection;
+                    const isClean = vt.malicious === 0;
+                    return `
+                        <div style="margin-top:8px; background:#121b2b; padding:8px 12px; border-radius:6px; border-left:3px solid ${isClean ? '#2ed573' : '#ff4757'};">
+                            <div style="font-size:10px; color:#ffa502; margin-bottom:4px;">
+                                ⚠️ URLScan không quét được (${escHtml(us.reason || 'Bị từ chối')}) → Chuyển sang VirusTotal thay thế:
+                            </div>
+                            <div style="font-size:11px;">
+                                <strong style="color:#00d4ff;">🛡️ VirusTotal (70+ Antivirus):</strong> 
+                                ${isClean ? `<span style="color:#2ed573; font-weight:bold;">Sạch hoàn toàn (${vt.ratio} engines)</span>` : `<span style="color:#ff4757; font-weight:bold;">🚨 Cảnh báo: ${vt.ratio} engines phát hiện độc hại!</span>`}
+                                ${vt.target ? `<span style="color:#888; margin-left:6px;">(${escHtml(vt.target)})</span>` : ''}
+                            </div>
+                            ${mg && mg.status === 'success' && mg.magic_description ? `
+                                <div style="font-size:11px; color:#aaa; margin-top:4px;">
+                                    <strong style="color:#ffa502;">🔍 Định dạng tệp:</strong> <span style="color:${mg.is_executable ? '#ff4757' : '#2ed573'};">${escHtml(mg.magic_description)}</span> <span style="color:#666;">(${escHtml(mg.content_type || 'N/A')})</span>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `;
+                })() : us.status === 'dns_error' ? `
+                    <div style="font-size:11px; color:#ffa502; margin-top:6px; padding:6px 10px; background:#1a2836; border-radius:4px;">🌐 URLScan.io: ${escHtml(us.reason)}</div>
+                ` : us.reason ? `
+                    <div style="font-size:11px; color:#888; margin-top:6px; padding:6px 10px; background:#1a2836; border-radius:4px;">🌐 URLScan.io: ${escHtml(us.reason)}</div>
+                ` : ''}
             </div>
         `;
     }).join('');
 
     return `
         <div class="card" style="border: 1px solid #ff634755; background: #161b2b; margin-bottom: 20px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid #ffffff10; padding-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid #ffffff10; padding-bottom:10px;">
                 <h3 style="color:#ff6347; margin:0; font-size:14px; display:flex; align-items:center; gap:8px;">
                     <span>🔗</span> TRUY VẾT URL & REDIRECT CHAIN
                 </h3>
                 <span style="padding:4px 12px; border-radius:4px; font-size:12px; font-weight:bold; background:${verdictColor}22; color:${verdictColor};">
-                    ${verdictIcon} ${verdict} (${ua.total_urls} URLs)
+                    ${verdictIcon} ${verdict} (${ua.total_urls}${ua.original_total_urls && ua.original_total_urls > ua.total_urls ? `/${ua.original_total_urls}` : ''} URLs)
                 </span>
             </div>
+            ${ua.summary ? `<div style="font-size:11px; color:#888; margin-bottom:14px; padding:6px 10px; background:#0f1420; border-radius:6px;">ℹ️ ${escHtml(ua.summary)}</div>` : ''}
             ${urlCards}
         </div>
     `;
@@ -293,9 +453,6 @@ function renderAttachmentAnalysis(aa) {
                         <strong style="font-size:13px; color:#00d4ff; word-break:break-all;">${escHtml(att.filename)}</strong>
                         <span style="background:#ffffff15; color:#aaa; padding:2px 6px; border-radius:4px; font-size:11px;">${att.file_size_formatted}</span>
                     </div>
-                    <span style="padding:3px 10px; border-radius:4px; font-size:11px; font-weight:bold; background:${rColor}22; color:${rColor}; white-space:nowrap; margin-left:8px;">
-                        ${h.risk_level || 'LOW'} (${h.risk_score || 0}/100)
-                    </span>
                 </div>
 
                 <!-- Magic bytes & type -->
@@ -322,22 +479,34 @@ function renderAttachmentAnalysis(aa) {
                 <!-- Cloud Sandbox Report -->
                 <div style="margin-top:8px; padding:8px 10px; background:#1a2836; border-radius:6px; font-size:11px;">
                     <strong style="color:#2bcbba;">☁️ Cloud Sandbox & Threat Intelligence:</strong>
-                    ${ha.status === 'success' ? `
-                        <div style="margin-top:4px;">
-                            <span style="color:#ffa502;">Falcon Sandbox:</span> <strong>${escHtml(ha.verdict)}</strong> (Threat score: ${ha.threat_score}) | AV Detect: ${ha.av_detect}
-                            <br><a href="${ha.report_url}" target="_blank" style="color:#00d4ff; text-decoration:none;">Xem báo cáo hành vi đầy đủ trên Hybrid Analysis →</a>
-                        </div>
-                    ` : `
-                        <div style="color:#888; margin-top:3px;">
-                            ${escHtml(ha.reason || ha.message || 'Chưa có dữ liệu')}
-                        </div>
-                    `}
-                    ${vt.status === 'success' ? `
-                        <div style="margin-top:4px;">
-                            <span style="color:#ffa502;">VirusTotal:</span> <strong>${vt.detection_ratio}</strong> động cơ phát hiện | 
-                            <a href="${vt.report_url}" target="_blank" style="color:#00d4ff; text-decoration:none;">Xem chi tiết trên VirusTotal →</a>
-                        </div>
-                    ` : ''}
+                    ${(() => {
+                        // --- Hybrid Analysis ---
+                        let haHtml = '';
+                        if (ha.status === 'success') {
+                            const haColor = (ha.verdict === 'malicious') ? '#ff4757' : (ha.verdict === 'suspicious') ? '#ffa502' : '#2ed573';
+                            haHtml = `<div style="margin-top:4px;"><span style="color:#ffa502;">Falcon Sandbox:</span> <strong style="color:${haColor};">${escHtml((ha.verdict||'').toUpperCase())}</strong> (Threat score: ${ha.threat_score||0}) | AV Detect: ${ha.multiscan_result ?? ha.av_detect ?? 'N/A'}<br><a href="${ha.report_url}" target="_blank" style="color:#00d4ff;text-decoration:none;">Xem báo cáo hành vi đầy đủ trên Hybrid Analysis →</a></div>`;
+                        } else if (ha.status === 'submitted') {
+                            haHtml = `<div style="margin-top:4px;padding:5px 8px;background:#1d3a2a;border-radius:4px;border-left:3px solid #20bf6b;"><span style="color:#20bf6b;">🚀 Falcon Sandbox:</span> <strong style="color:#20bf6b;">Đã nộp file lên máy ảo để nổ mẫu!</strong><div style="color:#aaa;margin-top:2px;">${escHtml(ha.message||'Kết quả sẽ sẵn sau ~3-5 phút.')}</div>${ha.report_url ? `<a href="${ha.report_url}" target="_blank" style="color:#00d4ff;text-decoration:none;margin-top:2px;display:inline-block;">Theo dõi kết quả trên Hybrid Analysis →</a>` : ''}</div>`;
+                        } else if (ha.status === 'rate_limited') {
+                            haHtml = `<div style="margin-top:4px;color:#ffa502;">⚠️ Falcon Sandbox: Vượt giới hạn API hôm nay. Thử lại sau.</div>`;
+                        } else {
+                            haHtml = `<div style="color:#888;margin-top:3px;">${escHtml(ha.reason||ha.message||'Chưa có dữ liệu')}</div>`;
+                        }
+                        // --- VirusTotal ---
+                        let vtHtml = '';
+                        if (vt.status === 'success') {
+                            const vtColor = (vt.verdict === 'MALICIOUS') ? '#ff4757' : (vt.verdict === 'SUSPICIOUS') ? '#ffa502' : '#2ed573';
+                            vtHtml = `<div style="margin-top:4px;"><span style="color:#ffa502;">VirusTotal:</span> <strong style="color:${vtColor};">${vt.detection_ratio}</strong> động cơ phát hiện ${vt.suggested_threat_label && vt.suggested_threat_label !== 'N/A' ? `| <code style="color:#ffa502;">${escHtml(vt.suggested_threat_label)}</code>` : ''} ${vt.report_url ? `| <a href="${vt.report_url}" target="_blank" style="color:#00d4ff;text-decoration:none;">Xem chi tiết →</a>` : ''}</div>`;
+                        } else if (vt.status === 'submitted') {
+                            const pollTimeout = vt.poll_status?.status === 'timeout';
+                            vtHtml = `<div style="margin-top:4px;padding:5px 8px;background:#1d3a2a;border-radius:4px;border-left:3px solid #20bf6b;"><span style="color:#20bf6b;">🚀 VirusTotal:</span> <strong style="color:#20bf6b;">Đã nộp file lên 70+ Antivirus engine để quét!</strong><div style="color:#aaa;margin-top:2px;">${escHtml(vt.message||'Kết quả sẵn sau ~1-2 phút.')}</div>${vt.report_url ? `<a href="${vt.report_url}" target="_blank" style="color:#00d4ff;text-decoration:none;margin-top:2px;display:inline-block;">Xem kết quả quét →</a>` : ''}${pollTimeout ? `<div style="color:#ffa502;margin-top:2px;">⏳ Quét chưa hoàn tất khi truy vấn. Mở link bên trên sau vài phút để xem kết quả.</div>` : ''}</div>`;
+                        } else if (vt.status === 'rate_limited') {
+                            vtHtml = `<div style="margin-top:4px;color:#ffa502;">⚠️ VirusTotal: Vượt giới hạn upload hôm nay. Thử lại sau.</div>`;
+                        } else if (vt.status === 'timeout') {
+                            vtHtml = `<div style="margin-top:4px;color:#ffa502;">⏳ VirusTotal: ${escHtml(vt.message||'Quét chưa hoàn tất.')}</div>`;
+                        }
+                        return haHtml + vtHtml;
+                    })()}
                 </div>
             </div>
         `;
@@ -509,9 +678,6 @@ function renderIOCAnalysis(data) {
                                 🌐 API Live
                             </span>
                         `}
-                        <span style="padding:2px 8px; border-radius:4px; font-size:11px; font-weight:bold; background:${itemColor}22; color:${itemColor};">
-                            ${ioc.verdict} (${score}/100)
-                        </span>
                     </div>
                 </div>
                 ${detailsHtml}
@@ -542,6 +708,12 @@ function renderIOCAnalysis(data) {
                 </div>
             </div>
 
+            ${data.skippedStep4Count ? `
+                <div style="font-size:11px; color:#2ed573; margin-bottom:12px; padding:6px 12px; background:#2ed57312; border-radius:6px; border:1px solid #2ed57333; display:flex; align-items:center; gap:6px;">
+                    <span>🛡️</span>
+                    <span><strong>Tối ưu tự động:</strong> Đã bỏ qua <strong>${data.skippedStep4Count}</strong> URL đã được quét VirusTotal ở Bước 4 (tránh trùng lặp và tiết kiệm quota API).</span>
+                </div>
+            ` : ''}
             ${iocCards}
         </div>
     `;
@@ -647,6 +819,7 @@ function renderAnalysis(a) {
             <h3>📋 Chi tiết Header</h3>
             <div class="domain-info">
                 <div class="row"><span class="label">From</span><span class="value">${escHtml(headers.from || 'N/A')}</span></div>
+                <div class="row"><span class="label">To (Người nhận)</span><span class="value" style="color:#00d4ff;">${escHtml(headers.to || email.recipient || 'phanquan2973@gmail.com')}</span></div>
                 <div class="row"><span class="label">Return-Path</span><span class="value">${escHtml(headers.return_path || 'N/A')}</span></div>
                 <div class="row"><span class="label">Reply-To</span><span class="value">${escHtml(headers.reply_to || 'N/A')}</span></div>
                 <div class="row"><span class="label">Message-ID</span><span class="value" style="font-size:11px">${escHtml(headers.message_id || 'N/A')}</span></div>
