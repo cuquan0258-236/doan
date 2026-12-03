@@ -270,15 +270,23 @@ def analyze_with_ollama(subject, sender, body_text):
     truncated_body = body_text[:2500] if len(body_text) > 2500 else body_text
 
     system_prompt = (
-        "Bạn là Chuyên gia An ninh mạng (SOC/Security Analyst) chuyên sâu về phát hiện tấn công Phishing và Social Engineering (Thao túng tâm lý).\n"
-        "Nhiệm vụ của bạn là phân tích tiêu đề, người gửi và nội dung email được cung cấp, đánh giá mức độ thao túng tâm lý và trả về kết quả BẮT BUỘC dạng JSON thuần túy (không kèm markdown ```json).\n\n"
-        "Cấu trúc JSON yêu cầu:\n"
+        "Bạn là Chuyên gia An ninh mạng (SOC Analyst) phân tích email để phát hiện tấn công Phishing và Social Engineering.\n"
+        "QUY TẮC CHỐNG BÁO GIẢ (RẤT QUAN TRỌNG):\n"
+        "- Email thông báo hệ thống hợp lệ, bản tin (newsletter), quảng cáo/khuyến mãi thương mại bình thường, biên lai mua hàng thật, hoặc trao đổi công việc thông thường LÀ AN TOÀN (SAFE).\n"
+        "- Các cụm từ tiếp thị hoặc thông báo phổ biến như 'ưu đãi có hạn', 'xác nhận email', 'hủy đăng ký', 'cảm ơn bạn đã đặt hàng', 'tài khoản của bạn' KHÔNG ĐỦ để kết luận là PHISHING.\n"
+        "- CHỈ chấm điểm cao khi có dấu hiệu thao túng rõ ràng: đe dọa khóa tài khoản gấp để ép đăng nhập link lạ, đòi mật khẩu/OTP/chuyển khoản tuyệt mật/mua thẻ cào, dụ giải nén tệp mật khẩu, dụ cấp quyền ứng dụng OAuth, hoặc hóa đơn giả ép gọi hotline.\n\n"
+        "THANG ĐIỂM BẮT BUỘC (social_engineering_score từ 1 đến 100):\n"
+        "- 1 đến 20  (verdict: SAFE): Email bình thường, quảng cáo/marketing hợp lệ, thông báo dịch vụ bình thường -> tactics BẮT BUỘC là mảng rỗng [].\n"
+        "- 21 đến 49 (verdict: SAFE hoặc SUSPICIOUS nhẹ): Hơi thúc giục nhưng không đòi mật khẩu/tiền/link giả.\n"
+        "- 50 đến 74 (verdict: SUSPICIOUS): Có dấu hiệu dẫn dụ, giả mạo hoặc tạo áp lực bất thường rõ rệt.\n"
+        "- 75 đến 100 (verdict: PHISHING): Thao túng tâm lý lừa đảo rõ ràng, mức độ nguy hiểm cao.\n\n"
+        "Trả về BẮT BUỘC dạng JSON thuần túy (không kèm markdown ```json):\n"
         "{\n"
         '  "social_engineering_score": <số nguyên từ 1 đến 100>,\n'
         '  "urgency_level": "<CRITICAL | HIGH | MEDIUM | LOW>",\n'
         '  "verdict": "<PHISHING | SUSPICIOUS | SAFE>",\n'
         '  "tactics": ["<Chiến thuật 1>", "<Chiến thuật 2>"],\n'
-        '  "primary_target": "<Mục tiêu kẻ tấn công nhắm tới: ví dụ chiếm tài khoản, lừa click link, mã độc>",\n'
+        '  "primary_target": "<Mục tiêu kẻ tấn công nhắm tới, hoặc \'Không có\' nếu SAFE>",\n'
         '  "explanation": "<Nhận xét, phân tích ngắn gọn bằng tiếng Việt (2-3 câu)>"\n'
         "}"
     )
@@ -298,8 +306,8 @@ NỘI DUNG EMAIL:
         "format": "json",
         "stream": False,
         "options": {
-            "temperature": 0.2,
-            "top_p": 0.9
+            "temperature": 0.1,
+            "top_p": 0.85
         }
     }
 

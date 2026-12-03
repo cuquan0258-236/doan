@@ -491,6 +491,11 @@ def analyze_header(file_path):
         'x_mailer': x_mailer,
         'message_id': message_id,
         'date': date,
+        # Header luồng hội thoại (phục vụ phát hiện 1.2.2 Thread Hijacking)
+        'in_reply_to': str(msg.get('In-Reply-To', '') or ''),
+        'references': str(msg.get('References', '') or ''),
+        'thread_index': str(msg.get('Thread-Index', '') or ''),
+        'thread_topic': str(msg.get('Thread-Topic', '') or ''),
         'received_chain': parse_received_chain(msg)
     }
 

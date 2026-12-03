@@ -50,6 +50,14 @@ except ImportError:
 QUARANTINE_DIR = os.path.join(BASE_DIR, 'uploads', 'attachments')
 os.makedirs(QUARANTINE_DIR, exist_ok=True)
 
+try:
+    from scripts.vision_analyzer import analyze_image_file as vision_analyze_image
+except ImportError:
+    try:
+        from vision_analyzer import analyze_image_file as vision_analyze_image
+    except ImportError:
+        vision_analyze_image = None
+
 
 # ==============================================================
 # 1. NHẬN DIỆN MAGIC BYTES & PHÁT HIỆN EXTENSION SPOOFING
@@ -645,12 +653,35 @@ def analyze_attachment_heuristics(att):
             risk_score += archive_analysis.get('risk_score', 0)
             flags.extend(archive_analysis.get('flags', []))
 
+    # 9. Phân tích hình ảnh đính kèm bằng Ollama Vision (Hóa đơn giả TOAD / Mã QR Quishing / Lừa đảo dạng ảnh)
+    vision_analysis = None
+    if vision_analyze_image and ext in ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif']:
+        vision_analysis = vision_analyze_image(att.get('quarantine_path'))
+        att['vision_analysis'] = vision_analysis
+        if vision_analysis and vision_analysis.get('status') == 'success':
+            vdata = vision_analysis.get('data') or {}
+            v_verdict = str(vdata.get('verdict') or '').upper()
+            if vdata.get('is_fake_invoice'):
+                risk_score += 45
+                phones = ', '.join(vdata.get('detected_phone_numbers') or [])
+                flags.append(f'🚨 AI Vision: Ảnh đính kèm là HÓA ĐƠN GIẢ MẠO (TOAD/Callback Phishing){(" - Hotline: " + phones) if phones else ""}')
+            if vdata.get('has_qr_code') and v_verdict in ('PHISHING', 'SUSPICIOUS'):
+                risk_score += 40
+                flags.append(f'🚨 AI Vision: Ảnh chứa MÃ QR LỪA ĐẢO (Quishing): {vdata.get("explanation", "")}')
+            elif vdata.get('is_login_lure') or v_verdict == 'PHISHING':
+                risk_score += 40
+                flags.append(f'🚨 AI Vision: Phát hiện nội dung lừa đảo trong ảnh đính kèm ({vdata.get("explanation", "")})')
+            elif v_verdict == 'SUSPICIOUS':
+                risk_score += 15
+                flags.append(f'🟡 AI Vision: Ảnh đính kèm có dấu hiệu nghi vấn ({vdata.get("explanation", "")})')
+
     # Xác định mức độ rủi ro
     has_critical_findings = (
         (html_analysis and (html_analysis.get('has_password_field') or html_analysis.get('has_html_smuggling'))) or
         (archive_analysis and archive_analysis.get('has_malicious_inner_file')) or
         (pdf_analysis and (pdf_analysis.get('has_launch') or (pdf_analysis.get('has_javascript') and pdf_analysis.get('has_open_action')))) or
-        (macro_analysis and bool(macro_analysis.get('dangerous_apis') and macro_analysis.get('auto_hooks')))
+        (macro_analysis and bool(macro_analysis.get('dangerous_apis') and macro_analysis.get('auto_hooks'))) or
+        (vision_analysis and vision_analysis.get('status') == 'success' and (vision_analysis.get('data', {}).get('is_fake_invoice') or str(vision_analysis.get('data', {}).get('verdict', '')).upper() == 'PHISHING'))
     )
 
     if has_critical_findings or risk_score >= 50:

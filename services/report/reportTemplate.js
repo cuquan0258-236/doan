@@ -19,18 +19,19 @@ function escapeHtml(text) {
  * @returns {string} Mã HTML hoàn chỉnh
  */
 function renderReportHtml(data) {
-    const isMalicious = data.riskAssessment.verdict === 'MALICIOUS' || data.riskAssessment.severity === 'MALICIOUS' || data.riskAssessment.severity === 'CRITICAL' || data.riskAssessment.overallScore >= 75;
-    const isSuspicious = data.riskAssessment.verdict === 'SUSPICIOUS' || data.riskAssessment.severity === 'SUSPICIOUS' || data.riskAssessment.severity === 'HIGH' || (data.riskAssessment.overallScore >= 50 && data.riskAssessment.overallScore < 75);
-    const isLowRisk = data.riskAssessment.verdict === 'LOW' || data.riskAssessment.severity === 'LOW' || data.riskAssessment.severity === 'MEDIUM' || (data.riskAssessment.overallScore >= 25 && data.riskAssessment.overallScore < 50);
+    const isMalicious = data.riskAssessment.verdict === 'MALICIOUS' || data.riskAssessment.severity === 'MALICIOUS' || data.riskAssessment.severity === 'CRITICAL' || data.riskAssessment.overallScore >= 70;
+    const isSuspicious = !isMalicious && (data.riskAssessment.verdict === 'SUSPICIOUS' || data.riskAssessment.severity === 'SUSPICIOUS' || data.riskAssessment.severity === 'HIGH' || data.riskAssessment.overallScore >= 40);
+    // LOW (20-39đ) và CLEAN (0-19đ) đều thuộc nhóm An toàn (Xanh lá)
+    const severityColor = isMalicious ? '#eb3b5a'    // Đỏ nếu là nguy hiểm (MALICIOUS >= 70đ hoặc Hard Rule)
+        : isSuspicious ? '#fa8231'                  // Vàng cam nếu là đáng ngờ (SUSPICIOUS 40-69đ)
+        : '#20bf6b';                                // Xanh lá nếu An toàn (CLEAN 0-19đ & LOW 20-39đ)
 
-    const severityColor = isMalicious ? '#eb3b5a'    // Đỏ nếu là nguy hiểm (MALICIOUS >= 75đ hoặc Hard Rule)
-        : isSuspicious ? '#fa8231'                  // Vàng cam nếu là đáng ngờ (SUSPICIOUS 50-74đ)
-        : isLowRisk ? '#f7b731'                     // Vàng nếu rủi ro thấp (LOW 25-49đ)
-        : '#20bf6b';                                // Xanh lá nếu an toàn (CLEAN / SAFE < 25đ)
-
-    const threatColor = data.threatClassification.id === 'BENIGN_CLEAN' ? '#20bf6b'
-        : (data.threatClassification.severity === 'CRITICAL' || isMalicious) ? '#eb3b5a'
-        : (data.threatClassification.severity === 'HIGH' || isSuspicious) ? '#fa8231'
+    const tcId = data.threatClassification.id;
+    const isNoAttack = tcId === 'BENIGN_CLEAN' || tcId === 'UNCLASSIFIED';
+    const threatColor = tcId === 'BENIGN_CLEAN' ? '#20bf6b'
+        : tcId === 'UNCLASSIFIED' ? '#747d8c'
+        : (data.threatClassification.severity === 'CRITICAL') ? '#eb3b5a'
+        : (data.threatClassification.severity === 'HIGH') ? '#fa8231'
         : (data.threatClassification.severity === 'MEDIUM') ? '#f7b731' : '#20bf6b';
 
     const iocRows = data.iocsList.length > 0 ? data.iocsList.map((ioc, idx) => `
@@ -267,13 +268,16 @@ function renderReportHtml(data) {
                 <div style="flex: 1; min-width: 0;">
                     <div style="font-size: 11px; text-transform: uppercase; color: #7f8fa6; font-weight: bold; letter-spacing: 0.5px;">Loại hình chiến dịch tấn công xác định (Classified Attack Type)</div>
                     <div style="font-size: 17px; font-weight: bold; color: ${threatColor}; margin-top: 3px; display: flex; align-items: center; gap: 8px;">
-                        <span>${data.threatClassification.icon}</span> ${data.threatClassification.nameVi}
+                        <span>${data.threatClassification.icon}</span>
+                        ${!isNoAttack ? `<span style="font-family: monospace; font-size: 13px; background: #f1f2f6; color: #2f3542; padding: 2px 8px; border-radius: 4px;">${data.threatClassification.code}</span>` : ''}
+                        ${data.threatClassification.nameVi}
                     </div>
+                    ${!isNoAttack ? `<div style="font-size: 12px; color: #7f8fa6; margin-top: 4px;">Độ tin cậy: <strong style="color: #2f3542;">${data.threatClassification.confidence}%</strong></div>` : ''}
                 </div>
                 <div style="text-align: right; flex-shrink: 0;">
                     <div style="font-size: 11px; text-transform: uppercase; color: #7f8fa6; font-weight: bold; margin-bottom: 3px;">Ánh xạ Kỹ thuật MITRE ATT&CK&reg;</div>
                     <div>
-                        <span class="badge" style="background: ${data.threatClassification.id === 'BENIGN_CLEAN' ? '#e8f5e9' : '#2f3542'}; color: ${data.threatClassification.id === 'BENIGN_CLEAN' ? '#2e7d32' : '#00d2d3'}; font-size: 11px; font-family: monospace; white-space: nowrap; padding: 4px 10px; border-radius: 4px; border: 1px solid ${data.threatClassification.id === 'BENIGN_CLEAN' ? '#c8e6c9' : '#2f3542'};">
+                        <span class="badge" style="background: ${tcId === 'BENIGN_CLEAN' ? '#e8f5e9' : tcId === 'UNCLASSIFIED' ? '#eceff1' : '#2f3542'}; color: ${tcId === 'BENIGN_CLEAN' ? '#2e7d32' : tcId === 'UNCLASSIFIED' ? '#455a64' : '#00d2d3'}; font-size: 11px; font-family: monospace; white-space: nowrap; padding: 4px 10px; border-radius: 4px; border: 1px solid ${tcId === 'BENIGN_CLEAN' ? '#c8e6c9' : tcId === 'UNCLASSIFIED' ? '#cfd8dc' : '#2f3542'};">
                             ${data.threatClassification.mitre.id} — ${data.threatClassification.mitre.name}
                         </span>
                     </div>
@@ -303,7 +307,7 @@ function renderReportHtml(data) {
                 <div style="display: flex; flex-wrap: wrap; gap: 8px;">
                     ${data.threatClassification.secondaryTactics.map(sec => `
                         <span style="background: #f1f2f6; border: 1px solid #ced6e0; border-radius: 4px; padding: 4px 10px; font-size: 12px; color: #2f3542; display: inline-flex; align-items: center; gap: 6px;">
-                            <span>${sec.icon}</span> <strong>${escapeHtml(sec.nameVi)}</strong>
+                            <span>${sec.icon}</span> <span style="font-family: monospace; font-size: 11px; color: #636e72;">${sec.code}</span> <strong>${escapeHtml(sec.nameVi)}</strong>
                             <span style="color: #0984e3; font-family: monospace; font-size: 11px;">(${sec.mitre.id})</span>
                             <span style="background: #dfe6e9; padding: 1px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; color: #636e72;">Độ tin cậy: ${sec.confidence}%</span>
                         </span>

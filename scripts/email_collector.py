@@ -123,13 +123,16 @@ def save_to_mongodb(metadata, sha256_hash, file_path, file_size):
         db = client.get_default_database() if '/' in mongo_uri.split('://')[-1] else client['mini_soar']
         collection = db['emailrecords']
 
+        now_dt = datetime.now()
+        default_recipient = os.getenv('IMAP_USER', 'phanquan2973@gmail.com')
         document = {
             'messageId': metadata['messageId'],
             'sender': metadata['sender'],
-            'recipient': metadata['recipient'],
+            'recipient': default_recipient,
             'subject': metadata['subject'],
             'receivedAt': metadata['receivedAt'],
-            'collectedAt': datetime.now().isoformat(),
+            'collectedAt': now_dt,
+            'updatedAt': now_dt,
             'sha256Hash': sha256_hash,
             'emlFilePath': file_path,
             'fileSize': file_size,

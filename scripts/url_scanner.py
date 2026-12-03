@@ -22,13 +22,23 @@ import json
 import time
 import base64
 import html
+import ssl
+import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
+
+try:
+    from scripts.vision_analyzer import analyze_screenshot_url as vision_analyze_screenshot
+except ImportError:
+    try:
+        from vision_analyzer import analyze_screenshot_url as vision_analyze_screenshot
+    except ImportError:
+        vision_analyze_screenshot = None
 
 # Fix encoding Windows
 if sys.stdout.encoding != 'utf-8':
@@ -339,11 +349,12 @@ def submit_to_urlscan(url, api_key=None):
         if not scan_uuid:
             return {'status': 'error', 'reason': 'Không nhận được UUID từ URLScan', 'url': url}
 
-        # Bước 2: Chờ kết quả máy ảo (URLScan cần tối thiểu 3.5s để khởi tạo sandbox và render)
-        time.sleep(3.5)
-        for attempt in range(4):
+        # Bước 2: Chờ kết quả máy ảo (poll nhanh 1.5s để lấy ngay khi URLScan vừa xong)
+        result_headers = {'API-Key': api_key}
+        time.sleep(3.0)
+        for attempt in range(12):
             try:
-                result_resp = requests.get(result_url, timeout=8)
+                result_resp = requests.get(result_url, headers=result_headers, timeout=8)
                 if result_resp.status_code == 200:
                     result_data = result_resp.json()
 
@@ -382,10 +393,10 @@ def submit_to_urlscan(url, api_key=None):
                         }
                     }
                 elif result_resp.status_code == 404:
-                    time.sleep(2.0)
+                    time.sleep(1.5)
                     continue  # Chưa có kết quả, chờ tiếp
             except Exception:
-                time.sleep(2.0)
+                time.sleep(1.5)
                 continue
 
         return {
@@ -393,7 +404,8 @@ def submit_to_urlscan(url, api_key=None):
             'reason': 'URLScan.io đang mở máy ảo phân tích, kết quả đang được ghi nhận',
             'url': url,
             'scan_uuid': scan_uuid,
-            'scan_url': f'https://urlscan.io/result/{scan_uuid}/'
+            'scan_url': f'https://urlscan.io/result/{scan_uuid}/',
+            'screenshot_url': f'https://urlscan.io/screenshots/{scan_uuid}.png'
         }
 
     except Exception as e:
@@ -573,7 +585,220 @@ def inspect_oauth_phishing(url):
     return findings
 
 
-def assess_url_risk(url, redirect_result, urlscan_result=None, fallback_result=None):
+# =============================================
+# 4B. OPENPHISH CACHE, HTML INSPECTOR & SSL CERT AGE
+# =============================================
+
+_OPENPHISH_LOCK = threading.Lock()
+_OPENPHISH_URLS = None
+_OPENPHISH_DOMAINS = None
+_OPENPHISH_CACHE_FILE = os.path.join(os.path.dirname(__file__), '..', 'uploads', '.openphish_cache.txt')
+_OPENPHISH_TTL_SECONDS = 6 * 3600  # Làm mới feed mỗi 6 giờ
+
+
+def _load_openphish_feed():
+    """Tải và cache cục bộ danh sách OpenPhish Feed (miễn phí, tra cứu < 1ms)."""
+    global _OPENPHISH_URLS, _OPENPHISH_DOMAINS
+    if _OPENPHISH_URLS is not None:
+        return _OPENPHISH_URLS, _OPENPHISH_DOMAINS
+
+    with _OPENPHISH_LOCK:
+        if _OPENPHISH_URLS is not None:
+            return _OPENPHISH_URLS, _OPENPHISH_DOMAINS
+
+        urls_set = set()
+        domains_set = set()
+        raw_lines = []
+
+        need_fetch = True
+        if os.path.exists(_OPENPHISH_CACHE_FILE):
+            try:
+                age = time.time() - os.path.getmtime(_OPENPHISH_CACHE_FILE)
+                if age < _OPENPHISH_TTL_SECONDS:
+                    with open(_OPENPHISH_CACHE_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                        raw_lines = f.read().splitlines()
+                    if raw_lines:
+                        need_fetch = False
+            except Exception:
+                pass
+
+        if need_fetch:
+            try:
+                resp = requests.get('https://openphish.com/feed.txt', timeout=6, headers={'User-Agent': 'Mini-SOAR/1.0'})
+                if resp.status_code == 200 and resp.text:
+                    raw_lines = resp.text.splitlines()
+                    try:
+                        os.makedirs(os.path.dirname(_OPENPHISH_CACHE_FILE), exist_ok=True)
+                        with open(_OPENPHISH_CACHE_FILE, 'w', encoding='utf-8') as f:
+                            f.write(resp.text)
+                    except Exception:
+                        pass
+            except Exception:
+                if os.path.exists(_OPENPHISH_CACHE_FILE):
+                    try:
+                        with open(_OPENPHISH_CACHE_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                            raw_lines = f.read().splitlines()
+                    except Exception:
+                        pass
+
+        for line in raw_lines:
+            u = line.strip().lower().rstrip('/')
+            if u.startswith('http'):
+                urls_set.add(u)
+                d = urlparse(u).netloc.lower()
+                if d:
+                    domains_set.add(d)
+
+        _OPENPHISH_URLS = urls_set
+        _OPENPHISH_DOMAINS = domains_set
+        return _OPENPHISH_URLS, _OPENPHISH_DOMAINS
+
+
+def check_openphish_url(url):
+    """Kiểm tra URL/Domain trên OpenPhish Feed cục bộ."""
+    try:
+        urls_set, domains_set = _load_openphish_feed()
+        norm_url = url.strip().lower().rstrip('/')
+        domain = urlparse(norm_url).netloc.lower()
+        if norm_url in urls_set:
+            return {'listed': True, 'match_type': 'exact_url', 'feed_size': len(urls_set)}
+        if domain and domain in domains_set:
+            return {'listed': True, 'match_type': 'domain', 'feed_size': len(urls_set)}
+        return {'listed': False, 'feed_size': len(urls_set)}
+    except Exception as e:
+        return {'listed': False, 'error': str(e)[:120]}
+
+
+def inspect_ssl_certificate(domain):
+    """Kiểm tra trực tiếp chứng chỉ SSL/TLS cổng 443 để lấy nhà phát hành và tuổi chứng chỉ."""
+    if not domain:
+        return {'status': 'skipped'}
+    host = domain.split(':')[0].strip().lower()
+    if not host or re.match(r'^\d{1,3}(\.\d{1,3}){3}$', host):
+        return {'status': 'skipped'}
+
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, 443), timeout=4) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cert = ssock.getpeercert()
+                not_before_str = cert.get('notBefore', '')
+                not_after_str = cert.get('notAfter', '')
+                issuer_tuples = cert.get('issuer', ())
+                issuer_dict = {}
+                for item in issuer_tuples:
+                    for k, v in item:
+                        issuer_dict[k] = v
+                issuer_name = issuer_dict.get('organizationName') or issuer_dict.get('commonName') or 'Unknown'
+
+                cert_age_days = None
+                if not_before_str:
+                    dt = datetime.strptime(not_before_str, '%b %d %H:%M:%S %Y %Z').replace(tzinfo=timezone.utc)
+                    cert_age_days = max(0, (datetime.now(timezone.utc) - dt).days)
+
+                return {
+                    'status': 'success',
+                    'issuer': issuer_name,
+                    'issued_at': not_before_str,
+                    'expires_at': not_after_str,
+                    'cert_age_days': cert_age_days,
+                    'is_newly_issued': (cert_age_days is not None and cert_age_days <= 7)
+                }
+    except Exception as e:
+        return {'status': 'error', 'reason': str(e)[:120]}
+
+
+def inspect_html_page(url, domain, is_trusted_platform=False):
+    """
+    Bóc tách HTML tĩnh cục bộ (tối đa 200KB, KHÔNG chạy JavaScript) để phát hiện sớm:
+    - <title> mạo danh thương hiệu (kể cả khi URLScan bị pending)
+    - <input type="password"> & <form> đăng nhập
+    - <meta http-equiv="refresh"> và dấu hiệu JS redirect (URL Cloaking)
+    """
+    if not url or is_trusted_platform:
+        return {'status': 'skipped'}
+
+    try:
+        resp = requests.get(
+            url,
+            timeout=5,
+            stream=True,
+            verify=False,
+            allow_redirects=True,
+            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        )
+        ctype = (resp.headers.get('Content-Type') or '').lower()
+        if 'text/html' not in ctype and 'application/xhtml' not in ctype:
+            resp.close()
+            return {'status': 'skipped', 'content_type': ctype}
+
+        raw_chunks = []
+        total_read = 0
+        for chunk in resp.iter_content(chunk_size=16384):
+            if chunk:
+                raw_chunks.append(chunk)
+                total_read += len(chunk)
+                if total_read >= 200 * 1024:
+                    break
+        resp.close()
+        html_text = b''.join(raw_chunks).decode('utf-8', errors='replace')
+    except Exception as e:
+        return {'status': 'error', 'reason': str(e)[:120]}
+
+    title = ''
+    has_password_input = False
+    has_login_form = False
+    meta_refresh_url = None
+
+    if HAS_BS4:
+        soup = BeautifulSoup(html_text, 'html.parser')
+        if soup.title and soup.title.string:
+            title = soup.title.string.strip()[:160]
+        pwd_inputs = soup.find_all('input', attrs={'type': re.compile(r'^password$', re.I)})
+        has_password_input = len(pwd_inputs) > 0
+        forms = soup.find_all('form')
+        if forms and (has_password_input or re.search(r'(sign\s*in|log\s*in|đăng\s*nhập|verify|password|mật\s*khẩu)', html_text[:20000], re.I)):
+            has_login_form = True
+        meta_ref = soup.find('meta', attrs={'http-equiv': re.compile(r'^refresh$', re.I)})
+        if meta_ref and meta_ref.get('content'):
+            m = re.search(r'url\s*=\s*["\']?([^"\';\s]+)', meta_ref['content'], re.I)
+            if m:
+                meta_refresh_url = m.group(1)
+    else:
+        tm = re.search(r'<title[^>]*>(.*?)</title>', html_text, re.I | re.S)
+        if tm:
+            title = re.sub(r'\s+', ' ', tm.group(1)).strip()[:160]
+        has_password_input = bool(re.search(r'<input[^>]+type=["\']password["\']', html_text, re.I))
+        has_login_form = has_password_input and bool(re.search(r'<form\b', html_text, re.I))
+
+    js_redirect_detected = bool(re.search(r'(window\.location(?:\.href|\.replace)?\s*[=(]|top\.location\s*=)', html_text[:30000], re.I))
+
+    BRAND_SIGNATURES = [
+        ('Microsoft 365', ['microsoft 365', 'office 365', 'sign in to your account', 'microsoft account', 'outlook', 'onedrive', 'sharepoint', 'mô phỏng bảo mật']),
+        ('Google', ['google account', 'google workspace', 'sign in - google', 'gmail']),
+        ('Apple', ['apple id', 'icloud']),
+        ('PayPal', ['log in to your paypal', 'paypal']),
+        ('Banking', ['vietcombank', 'techcombank', 'bidv', 'vpbank', 'mb bank', 'internet banking'])
+    ]
+    title_lower = title.lower()
+    impersonated_brand = None
+    for bname, sigs in BRAND_SIGNATURES:
+        if any(s in title_lower for s in sigs):
+            impersonated_brand = bname
+            break
+
+    return {
+        'status': 'success',
+        'title': title,
+        'has_password_input': has_password_input,
+        'has_login_form': has_login_form,
+        'meta_refresh_url': meta_refresh_url,
+        'js_redirect_detected': js_redirect_detected,
+        'impersonated_brand': impersonated_brand
+    }
+
+
+def assess_url_risk(url, redirect_result, urlscan_result=None, fallback_result=None, openphish_result=None, html_result=None, ssl_result=None, vision_result=None):
     """Đánh giá mức độ rủi ro của một URL dựa trên redirect chain + URLScan + PhishTank + Fallback Scan + OAuth Inspection."""
     score = 0
     flags = []
@@ -734,6 +959,45 @@ def assess_url_risk(url, redirect_result, urlscan_result=None, fallback_result=N
             elif magic.get('verified_safe_image'):
                 flags.append(f'🛡️ Kiểm tra định dạng: {magic.get("magic_description")} ({magic.get("content_type", "")})')
 
+    # ---- OpenPhish Feed Local Cache ----
+    if openphish_result and openphish_result.get('listed'):
+        score += 50
+        flags.append(f'🚨 OpenPhish xác nhận: URL/Domain nằm trong danh sách đen LỪA ĐẢO ({openphish_result.get("match_type", "listed")})!')
+
+    # ---- Bóc tách HTML tĩnh cục bộ (HTML Page Inspector) ----
+    if html_result and html_result.get('status') == 'success' and not is_trusted_platform:
+        if html_result.get('has_password_input'):
+            score += 30
+            flags.append('🚨 HTML Inspector: Trang đích chứa ô nhập mật khẩu (<input type="password">) trên tên miền không chính chủ!')
+        if html_result.get('impersonated_brand'):
+            score += 35
+            flags.append(f'🚨 HTML Inspector: Tiêu đề "{html_result.get("title")}" mạo danh thương hiệu {html_result.get("impersonated_brand")}!')
+        if html_result.get('meta_refresh_url') or html_result.get('js_redirect_detected'):
+            score += 20
+            flags.append('🔴 HTML Inspector: Phát hiện chuyển hướng ẩn bằng Meta Refresh / JavaScript (Nghi vấn URL Cloaking)')
+
+    # ---- Tuổi chứng chỉ SSL/TLS ----
+    if ssl_result and ssl_result.get('status') == 'success' and not is_trusted_platform:
+        if ssl_result.get('is_newly_issued'):
+            score += 15
+            flags.append(f'🟡 Chứng chỉ SSL/TLS mới cấp {ssl_result.get("cert_age_days")} ngày bởi {ssl_result.get("issuer")} (Dấu hiệu Zero-Day)')
+
+    # ---- Phân tích ảnh chụp màn hình bằng Ollama Vision ----
+    if vision_result and vision_result.get('status') == 'success' and not is_trusted_platform:
+        vdata = vision_result.get('data') or {}
+        v_brand = vdata.get('impersonated_brand')
+        v_is_login = bool(vdata.get('is_login_page'))
+        v_verdict = str(vdata.get('verdict') or '').upper()
+        if v_is_login and v_brand and str(v_brand).lower() not in ('none', 'null', 'n/a', ''):
+            score += 45
+            flags.append(f'🚨 AI Vision: Ảnh chụp màn hình giả mạo giao diện đăng nhập {v_brand} ({vdata.get("explanation", "")})')
+        elif v_verdict == 'PHISHING':
+            score += 35
+            flags.append(f'🚨 AI Vision xác nhận ảnh chụp là trang LỪA ĐẢO ({vdata.get("explanation", "")})')
+        elif v_verdict == 'SUSPICIOUS':
+            score += 15
+            flags.append(f'🟡 AI Vision cảnh báo ảnh chụp đáng ngờ ({vdata.get("explanation", "")})')
+
     # Tổng hợp mức rủi ro
     if score >= 50:
         risk_level = 'HIGH'
@@ -769,6 +1033,29 @@ def process_single_url(url, has_urlscan_key):
     # 1. Truy vết redirect chain (nhanh, an toàn, không chạy JS)
     redirect = trace_redirect_chain(url)
     url_result['redirect_chain'] = redirect
+    final_url = redirect.get('final_url') or url
+    final_domain = (redirect.get('final_domain') or urlparse(url).netloc or '').lower()
+
+    TRUSTED_PLATFORMS_QUICK = [
+        'google.com', 'google.com.vn', 'googleapis.com', 'gstatic.com', 'youtube.com',
+        'microsoft.com', 'office.com', 'live.com', 'outlook.com', 'microsoftonline.com',
+        'apple.com', 'icloud.com', 'facebook.com', 'github.com', 'linkedin.com', 'amazon.com'
+    ]
+    is_trusted_quick = any(final_domain == t or final_domain.endswith('.' + t) for t in TRUSTED_PLATFORMS_QUICK)
+
+    # 1B. OpenPhish Feed Local Cache (< 1ms)
+    openphish_res = check_openphish_url(final_url)
+    if not openphish_res.get('listed') and final_url != url:
+        openphish_res = check_openphish_url(url)
+    url_result['openphish'] = openphish_res
+
+    # 1C. Kiểm tra trực tiếp tuổi chứng chỉ SSL/TLS (< 0.5s)
+    ssl_res = inspect_ssl_certificate(final_domain) if not is_trusted_quick else {'status': 'skipped'}
+    url_result['ssl_info'] = ssl_res
+
+    # 1D. Bóc tách HTML tĩnh cục bộ (< 1s, không chạy JS)
+    html_res = inspect_html_page(final_url, final_domain, is_trusted_platform=is_trusted_quick)
+    url_result['html_inspection'] = html_res
 
     # 2. URLScan.io (Sandbox trình duyệt ảo) - ƯU TIÊN SỐ 1
     urlscan = None
@@ -781,6 +1068,15 @@ def process_single_url(url, has_urlscan_key):
             'reason': 'Chưa cấu hình URLSCAN_API_KEY trong .env'
         }
         url_result['urlscan'] = urlscan
+
+    # 2B. Ollama Vision phân tích ảnh chụp màn hình URLScan (chạy ngay khi có screenshot_url, kể cả khi JSON result còn pending)
+    vision_res = {'status': 'skipped'}
+    if vision_analyze_screenshot and not is_trusted_quick:
+        if urlscan and urlscan.get('screenshot_url'):
+            vision_res = vision_analyze_screenshot(urlscan.get('screenshot_url'), page_domain=final_domain)
+        elif urlscan and urlscan.get('status') == 'pending':
+            vision_res = {'status': 'skipped', 'reason': 'URLScan.io chưa hoàn tất ảnh chụp màn hình'}
+    url_result['vision_analysis'] = vision_res
 
     # 3. NGUYÊN TẮC QUÉT:
     # - Cái nào quét được bằng URLScan ('success' hoặc 'pending' đang mở máy ảo phân tích):
@@ -803,8 +1099,14 @@ def process_single_url(url, has_urlscan_key):
     else:
         url_result['fallback_scan'] = None
 
-    # 4. Đánh giá rủi ro
-    risk = assess_url_risk(url, redirect, urlscan, fallback)
+    # 4. Đánh giá rủi ro (tổng hợp toàn bộ tín hiệu mới: OpenPhish + HTML + SSL + Vision)
+    risk = assess_url_risk(
+        url, redirect, urlscan, fallback,
+        openphish_result=openphish_res,
+        html_result=html_res,
+        ssl_result=ssl_res,
+        vision_result=vision_res
+    )
     url_result['risk'] = risk
 
     # 5. Phân tích tham số OAuth & Device Code Grant
@@ -814,7 +1116,7 @@ def process_single_url(url, has_urlscan_key):
     cloaking_suspected = any(
         '403' in str(h.get('status', '')) or '401' in str(h.get('status', '')) or 'bot' in str(h.get('note', '')).lower()
         for h in redirect.get('chain', [])
-    )
+    ) or bool(html_res.get('meta_refresh_url')) or bool(html_res.get('js_redirect_detected'))
     url_result['cloaking_suspected'] = cloaking_suspected
     url_result['delayed_rescan_recommended'] = cloaking_suspected or (redirect.get('total_redirects', 0) > 2)
 

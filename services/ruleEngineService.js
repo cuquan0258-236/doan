@@ -403,36 +403,36 @@ function evaluateEmail(email) {
     }
     moduleScores.domainAge = Math.min(45, rawDomain);
 
-    // 2.3. Module Nội dung LLM (Trần: 35 điểm)
-    // AI Verdict: PHISHING +15, SUSPICIOUS +8
-    // Social Engineering Score: >=70 +12, >=50 +8
-    // Mỗi đòn tâm lý +5, ép chuyển tiền/xin OTP/tài chính +8
+    // 2.3. Module Nội dung LLM (Trần cơ bản: 35 điểm, tránh chấm quá tay trên thư sạch)
     let rawLlm = 0;
     const tactics = email.contentAnalysis?.ai_analysis?.data?.tactics || email.contentAnalysis?.tactics || [];
-    rawLlm += tactics.length * 5;
-
     const contentSummary = (email.contentAnalysis?.clean_body || email.contentAnalysis?.summary || '').toLowerCase();
     const subject = (email.subject || '').toLowerCase();
 
-    // Tính điểm trực tiếp từ AI Verdict
     const aiVerdictRaw = (email.contentAnalysis?.ai_analysis?.data?.verdict || email.contentAnalysis?.contentVerdict || email.contentVerdict || '').toUpperCase();
-    if (aiVerdictRaw === 'PHISHING') rawLlm += 15;
-    else if (aiVerdictRaw === 'SUSPICIOUS') rawLlm += 8;
-
-    // Tính điểm từ Social Engineering Score
     const seScoreRaw = (email.socialEngineeringScore || email.contentAnalysis?.ai_analysis?.data?.social_engineering_score || 0);
-    if (seScoreRaw >= 70) rawLlm += 12;
-    else if (seScoreRaw >= 50) rawLlm += 8;
 
-    // Từ khóa tài chính / lừa đảo
-    const financialScamKeywords = [
-        'chuyển tiền', 'otp', 'mật khẩu', 'bảng lương',
-        'withdraw', 'authorized', 'claim your', 'reward', 'prize',
-        'investment', 'trading', 'your account', 'verify your', 'confirm your',
-        'suspended', 'locked', 'expire', 'expiring'
-    ];
-    if (financialScamKeywords.some(k => contentSummary.includes(k) || subject.includes(k))) {
-        rawLlm += 8;
+    // Chỉ cộng điểm LLM khi AI thực sự nghi ngờ/phát hiện Phishing (nếu AI báo SAFE thì không phạt)
+    if (aiVerdictRaw !== 'SAFE') {
+        if (aiVerdictRaw === 'PHISHING') rawLlm += 12;
+        else if (aiVerdictRaw === 'SUSPICIOUS') rawLlm += 6;
+
+        if (seScoreRaw >= 80) rawLlm += 12;
+        else if (seScoreRaw >= 65) rawLlm += 7;
+        else if (seScoreRaw >= 50) rawLlm += 3;
+
+        rawLlm += Math.min(8, tactics.length * 3);
+
+        // Chỉ phạt các cụm từ đòi hành động tài chính/xác thực nguy hiểm đặc thù (tránh từ khóa marketing phổ thông)
+        const highRiskActionKeywords = [
+            'chuyển khoản gấp', 'chuyển tiền ngay', 'wire transfer', 'urgent payment',
+            'gift card', 'thẻ quà tặng', 'thẻ cào', 'nhập mã otp', 'nhập mật khẩu',
+            'tài khoản ngân hàng mới', 'thay đổi số tài khoản', 'updated bank details',
+            'tài khoản bị khóa', 'account has been suspended', 'account suspended'
+        ];
+        if (highRiskActionKeywords.some(k => contentSummary.includes(k) || subject.includes(k))) {
+            rawLlm += 6;
+        }
     }
 
     if (email.contentAnalysis?.ai_analysis?.success === false) moduleErrorCount += 1;
@@ -481,6 +481,29 @@ function evaluateEmail(email) {
         if (hasConnFailed && hasSuspiciousKeyword) {
             rawUrl += 10;
         }
+
+        // C. Tín hiệu mới: OpenPhish, HTML Inspector, Tuổi chứng chỉ SSL/TLS, và Ollama Vision
+        if (u.openphish?.listed) {
+            rawUrl += 40;
+            hardRuleHits.push(`OpenPhish xác nhận URL/Domain độc hại: ${u.url}`);
+        }
+        if (u.html_inspection?.status === 'success') {
+            if (u.html_inspection.has_password_input) rawUrl += 20;
+            if (u.html_inspection.impersonated_brand) rawUrl += 25;
+            if (u.html_inspection.meta_refresh_url || u.html_inspection.js_redirect_detected) rawUrl += 10;
+        }
+        if (u.ssl_info?.status === 'success' && u.ssl_info.is_newly_issued) {
+            rawUrl += 10;
+        }
+        if (u.vision_analysis?.status === 'success') {
+            const vd = u.vision_analysis.data || {};
+            const vVerdict = String(vd.verdict || '').toUpperCase();
+            if ((vd.is_login_page && vd.impersonated_brand && String(vd.impersonated_brand).toLowerCase() !== 'none') || vVerdict === 'PHISHING') {
+                rawUrl += 30;
+            } else if (vVerdict === 'SUSPICIOUS') {
+                rawUrl += 12;
+            }
+        }
     });
 
     // Tín hiệu tổng hợp cấp email: Nếu overall_verdict = DANGEROUS/CAUTION
@@ -502,6 +525,11 @@ function evaluateEmail(email) {
         if (riskyExts.some(ext => fname.endsWith(ext))) rawAtt += 20;
         const vtCount = f.sandbox_reports?.virustotal?.malicious_count || f.vt_result?.malicious || f.malicious_count || 0;
         if (vtCount >= 1 && vtCount <= 4) rawAtt += 15;
+        if (f.vision_analysis?.status === 'success') {
+            const vd = f.vision_analysis.data || {};
+            if (vd.is_fake_invoice || String(vd.verdict || '').toUpperCase() === 'PHISHING') rawAtt += 45;
+            else if (String(vd.verdict || '').toUpperCase() === 'SUSPICIOUS') rawAtt += 15;
+        }
     });
     if (email.attachmentAnalysis?.error) moduleErrorCount += 1;
     moduleScores.attachment = Math.min(40, rawAtt);
@@ -690,9 +718,8 @@ function evaluateEmail(email) {
         });
     }
 
-    // 3.9. Tóm tắt Đánh giá AI: Chỉ 1 dòng duy nhất, ngắn gọn, súc tích
-    if (isAiPhishing) {
-        rawLlm += 15;
+    // 3.9. Tóm tắt Đánh giá AI (KHÔNG cộng trùng +15đ nữa vì đã tính tại mục 2.3)
+    if (isAiPhishing && seScore >= 65) {
         const tacticsSummary = tactics.length > 0 ? tactics.slice(0, 2).join(', ') : 'Thao túng tâm lý / Dẫn dụ';
         correlationBonuses.push({
             rule: `AI nhận định Phishing: ${tacticsSummary} (Điểm thao túng: ${seScore}/100)`
@@ -781,13 +808,33 @@ function evaluateEmail(email) {
         });
     }
 
-    // TỔNG HỢP ĐIỂM MODULE THEO MỨC TRẦN TỐI ĐA (50 - 60 ĐIỂM)
+    // TỔNG HỢP ĐIỂM MODULE THEO MỨC TRẦN TỐI ĐA
     moduleScores.header = Math.min(30, rawHeader);
     moduleScores.domainAge = Math.min(60, rawDomain);
-    moduleScores.llm = Math.min(50, rawLlm);
     moduleScores.url = Math.min(50, rawUrl);
     moduleScores.attachment = (attachments && attachments.length > 0) ? Math.min(50, rawAtt) : 0;
     moduleScores.ioc = Math.min(50, rawIoc);
+
+    // AI False-Positive Guard (Giảm chấn kỹ thuật):
+    // Nếu TOÀN BỘ 5 module kỹ thuật đều 0đ (SPF/DKIM/DMARC chuẩn, domain sạch, URL sạch, không file/IOC độc)
+    // VÀ không phải BEC/TOAD/Google Forms phishing -> ghìm trần điểm AI xuống tối đa 15đ (giữ ở mức An toàn CLEAN)
+    const pureTechScore = moduleScores.header + moduleScores.domainAge + moduleScores.url + moduleScores.attachment + moduleScores.ioc;
+    const isBecText = /(chuyển khoản gấp|chuyển tiền ngay|wire transfer|gift card|thẻ quà tặng|thay đổi số tài khoản|updated bank details)/i.test(`${subject} ${contentSummary}`);
+    const isBecOrToadText = isToadSuspected || isBecText;
+
+    if (isBecText && (aiVerdictRaw === 'PHISHING' || seScoreRaw >= 70)) {
+        rawLlm += 15;
+        correlationBonuses.push({
+            rule: 'Phát hiện dấu hiệu BEC / CEO Fraud: Nội dung yêu cầu chuyển khoản gấp, thẻ quà tặng hoặc thay đổi số tài khoản ngân hàng'
+        });
+    }
+
+    if (pureTechScore === 0 && !isBecOrToadText && !hasGoogleFormsLink && rawLlm > 15) {
+        moduleScores.llm = 15;
+        failSafeNotes.push('AI False-Positive Guard: Toàn bộ 5 module kỹ thuật đều an toàn (0đ), tự động hạ trần điểm AI xuống 15đ để tránh báo giả trên thư sạch.');
+    } else {
+        moduleScores.llm = Math.min(isBecOrToadText || hasGoogleFormsLink ? 50 : 35, rawLlm);
+    }
 
     // XỬ LÝ HARD RULE: Đẩy điểm module trực tiếp gây ra vi phạm lên tối đa và ngắt mạch 100đ
     if (hardRuleHits.length > 0) {
@@ -903,7 +950,7 @@ function evaluateEmail(email) {
     } else if (totalScore >= 20) {
         safeVerdict = 'LOW';
         safeAction = 'KEEP_INBOX';
-        actionNameVi = 'Giữ trong Hộp thư đến (Inbox) — Gắn nhãn rủi ro thấp';
+        actionNameVi = 'Giữ trong Hộp thư đến (Inbox) — Email an toàn (Rủi ro thấp)';
     } else {
         safeVerdict = 'CLEAN';
         safeAction = 'KEEP_INBOX';

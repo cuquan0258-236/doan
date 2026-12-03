@@ -16,7 +16,7 @@ exports.listEmails = async (req, res) => {
 
         const [rawEmails, total] = await Promise.all([
             EmailRecord.find()
-                .sort({ collectedAt: -1 })
+                .sort({ updatedAt: -1, collectedAt: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean(),

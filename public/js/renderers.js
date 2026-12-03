@@ -351,7 +351,6 @@ function renderUrlAnalysis(ua) {
                             ${us.verdicts?.overall_malicious ? '<span style="color:#ff4757; font-weight:bold;">🚨 MALICIOUS</span>' : '<span style="color:#2ed573;">✅ Clean</span>'}
                         </div>
                         <a href="${us.scan_url}" target="_blank" style="font-size:11px; color:#00d4ff; text-decoration:none;">🔍 Xem chi tiết trên URLScan.io →</a>
-                        ${us.screenshot_url ? `<div style="margin-top:6px;"><img src="${us.screenshot_url}" style="max-width:100%; border-radius:6px; border:1px solid #ffffff15;" onerror="this.style.display='none'"></div>` : ''}
                     </div>
                 ` : us.status === 'pending' ? `
                     <div style="margin-top:8px; padding:8px 12px; background:#1a2836; border-radius:6px; border-left:3px solid #00d4ff;">
@@ -384,6 +383,48 @@ function renderUrlAnalysis(ua) {
                 ` : us.reason ? `
                     <div style="font-size:11px; color:#888; margin-top:6px; padding:6px 10px; background:#1a2836; border-radius:4px;">🌐 URLScan.io: ${escHtml(us.reason)}</div>
                 ` : ''}
+                <!-- Phân tích đa tầng bổ sung: OpenPhish, SSL/TLS Cert Age, HTML Inspector, Ollama Vision -->
+                ${(() => {
+                    const chips = [];
+                    if (u.openphish && u.openphish.listed) {
+                        chips.push('<span style="background:#ff475722; color:#ff4757; border:1px solid #ff475755; padding:2px 8px; border-radius:4px; font-weight:bold;">🚨 OpenPhish: BLACKLISTED</span>');
+                    }
+                    if (u.ssl_info && u.ssl_info.status === 'success') {
+                        const sslColor = u.ssl_info.is_newly_issued ? '#ffa502' : '#2ed573';
+                        chips.push(`<span style="background:${sslColor}18; color:${sslColor}; border:1px solid ${sslColor}44; padding:2px 8px; border-radius:4px;">🔒 SSL: ${u.ssl_info.cert_age_days ?? '?'} ngày (${escHtml(u.ssl_info.issuer || 'N/A')})</span>`);
+                    }
+                    if (u.html_inspection && u.html_inspection.status === 'success') {
+                        if (u.html_inspection.title) {
+                            chips.push(`<span style="background:#45aaf218; color:#45aaf2; border:1px solid #45aaf244; padding:2px 8px; border-radius:4px;">📄 HTML Title: ${escHtml(u.html_inspection.title.slice(0, 60))}</span>`);
+                        }
+                        if (u.html_inspection.has_password_input) {
+                            chips.push('<span style="background:#ff475722; color:#ff4757; border:1px solid #ff475755; padding:2px 8px; border-radius:4px; font-weight:bold;">🔑 Có Form Mật khẩu</span>');
+                        }
+                        if (u.html_inspection.impersonated_brand) {
+                            chips.push(`<span style="background:#ff475722; color:#ff4757; border:1px solid #ff475755; padding:2px 8px; border-radius:4px; font-weight:bold;">🏢 Giả danh ${escHtml(u.html_inspection.impersonated_brand)}</span>`);
+                        }
+                    }
+                    let visionHtml = '';
+                    if (u.vision_analysis && u.vision_analysis.status === 'success' && u.vision_analysis.data) {
+                        const vd = u.vision_analysis.data;
+                        const vVerdict = String(vd.verdict || 'SAFE').toUpperCase();
+                        const vColor = vVerdict === 'PHISHING' ? '#ff4757' : vVerdict === 'SUSPICIOUS' ? '#ffa502' : '#2ed573';
+                        visionHtml = `
+                            <div style="margin-top:6px; padding:6px 10px; background:#141a29; border-radius:6px; border-left:3px solid ${vColor}; font-size:11px;">
+                                <strong style="color:${vColor};">👁️ Ollama Vision (${escHtml(u.vision_analysis.model || 'Vision')}): ${vVerdict}</strong>
+                                ${vd.impersonated_brand && String(vd.impersonated_brand).toLowerCase() !== 'none' ? `<span style="color:#ff6b81; margin-left:6px;">[Mạo danh: ${escHtml(vd.impersonated_brand)}]</span>` : ''}
+                                ${vd.explanation ? `<div style="color:#ccc; margin-top:3px;">${escHtml(vd.explanation)}</div>` : ''}
+                            </div>
+                        `;
+                    } else if (u.vision_analysis && u.vision_analysis.reason) {
+                        visionHtml = `
+                            <div style="margin-top:6px; padding:5px 10px; background:#141a29; border-radius:6px; font-size:11px; color:#888;">
+                                👁️ Ollama Vision: ${escHtml(u.vision_analysis.reason)}
+                            </div>
+                        `;
+                    }
+                    return (chips.length ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; font-size:11px;">${chips.join('')}</div>` : '') + visionHtml;
+                })()}
             </div>
         `;
     }).join('');
@@ -508,6 +549,19 @@ function renderAttachmentAnalysis(aa) {
                         return haHtml + vtHtml;
                     })()}
                 </div>
+                ${att.vision_analysis && att.vision_analysis.status === 'success' && att.vision_analysis.data ? (() => {
+                    const vd = att.vision_analysis.data;
+                    const vVerdict = String(vd.verdict || 'SAFE').toUpperCase();
+                    const vColor = vVerdict === 'PHISHING' || vd.is_fake_invoice ? '#ff4757' : vVerdict === 'SUSPICIOUS' ? '#ffa502' : '#2ed573';
+                    return `
+                        <div style="margin-top:8px; padding:8px 12px; background:#141a29; border-radius:6px; border-left:3px solid ${vColor}; font-size:11px;">
+                            <strong style="color:${vColor};">👁️ Ollama Vision (${escHtml(att.vision_analysis.model || 'Vision')}): ${vVerdict}</strong>
+                            ${vd.is_fake_invoice ? '<span style="color:#ff4757; margin-left:6px; font-weight:bold;">[Hóa đơn giả TOAD]</span>' : ''}
+                            ${vd.has_qr_code ? '<span style="color:#ffa502; margin-left:6px;">[Có mã QR]</span>' : ''}
+                            ${vd.explanation ? `<div style="color:#ccc; margin-top:3px;">${escHtml(vd.explanation)}</div>` : ''}
+                        </div>
+                    `;
+                })() : ''}
             </div>
         `;
     }).join('');

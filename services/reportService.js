@@ -152,13 +152,13 @@ async function buildIncidentData(emailId) {
         riskAssessment: {
             overallScore: overallScore,
             severity: overallLevel,
-            verdict: ruleEvaluation.verdict || (overallScore >= 75 ? 'MALICIOUS' : (overallScore >= 50 ? 'SUSPICIOUS' : (overallScore >= 25 ? 'LOW' : 'CLEAN'))),
-            summary: overallScore >= 75 
+            verdict: ruleEvaluation.verdict || (overallScore >= 70 ? 'MALICIOUS' : (overallScore >= 40 ? 'SUSPICIOUS' : (overallScore >= 20 ? 'LOW' : 'CLEAN'))),
+            summary: overallScore >= 70 
                 ? 'Phát hiện email có mức độ nguy hiểm cao với dấu hiệu lừa đảo mạo danh, liên kết độc hại đã xác thực hoặc kỹ thuật né tránh kiểm duyệt.'
-                : overallScore >= 50
+                : overallScore >= 40
                 ? 'Email có nhiều dấu hiệu nghi vấn và chỉ số rủi ro vượt ngưỡng an toàn, hệ thống tự động cách ly vào Spam.'
-                : overallScore >= 25
-                ? 'Email có một số chỉ số kỹ thuật bất thường ở mức độ thấp, cần lưu ý.'
+                : overallScore >= 20
+                ? 'Email thuộc nhóm An toàn (Rủi ro Thấp), chỉ có vài điểm bất thường nhẹ và được giữ nguyên trong Hộp thư đến.'
                 : 'Email hoàn toàn nằm trong ngưỡng an toàn.'
         },
         threatClassification: threatClassification,
